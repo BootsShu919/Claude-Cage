@@ -1,0 +1,122 @@
+#requires -Version 7.4
+# Use a private toolchain for P0. No installer, system PATH change or user profile launch.
+[CmdletBinding()]
+param(
+    [ValidateSet('Check', 'Build', 'Test', 'Controllers', 'OfflineVM')]
+    [string]$Action = 'Check',
+    [string]$Lab = (Join-Path $PSScriptRoot '..\..\.p0')
+)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+if (!$IsWindows) { throw 'P0 requires Windows.' }
+$labRoot = (Resolve-Path -LiteralPath $Lab).Path
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$settings = @{
+    PATH = "$labRoot\go\bin;$labRoot\dotnet;$labRoot\7z;$labRoot\pylib\bin;$labRoot\venv\Scripts;$env:ProgramFiles\Git\bin;$env:PATH"
+    DOTNET_ROOT = "$labRoot\dotnet"
+    DOTNET_CLI_HOME = "$labRoot\dotnetHome"
+    DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+    NUGET_PACKAGES = "$labRoot\nuget"
+    UV_CACHE_DIR = "$labRoot\uv"
+    UV_PYTHON_DOWNLOADS = 'never'
+    GOPATH = "$labRoot\gp"
+    GOCACHE = "$labRoot\gc"
+    CGO_ENABLED = '0'
+    GOMAXPROCS = '4'
+    CLAUDE_CAGE_CONFIG = "$labRoot\guard\config.json"
+    npm_config_cache = "$labRoot\npm"
+    TMP = "$labRoot\t"
+    TEMP = "$labRoot\t"
+    PYTHONPATH = "$labRoot\cdlib"
+    PYTHONUTF8 = '1'
+}
+$previous = @{}
+Push-Location $repo
+try {
+    foreach ($key in $settings.Keys) {
+        $previous[$key] = [Environment]::GetEnvironmentVariable($key)
+        [Environment]::SetEnvironmentVariable($key, $settings[$key], 'Process')
+    }
+    New-Item -ItemType Directory -Force $env:TMP | Out-Null
+    foreach ($file in 'go\bin\go.exe','dotnet\dotnet.exe','venv\Scripts\python3.exe','pylib\bin\uv.exe') {
+        if (!(Test-Path -LiteralPath (Join-Path $labRoot $file))) { throw "Missing P0 dependency: $file" }
+    }
+    go version
+    dotnet --version
+    python3 --version
+    uv --version
+    node --version
+    npm.cmd --version
+    if ($Action -eq 'Controllers') {
+        go test -count=1 -v -run '^(TestProjectEnvironmentDualController|TestAppCloneIndependentFirstRun)$' ./internal/workbench
+    }
+    if ($Action -eq 'OfflineVM') {
+        $sum = Get-Content "$labRoot\debian.sum" | Where-Object { $_ -match '  debian-13-genericcloud-amd64\.qcow2$' }
+        if (!$sum) { throw 'Debian SHA512 entry missing' }
+        python3 scripts/p0-dual-vm.py --qemu "$labRoot\bin\runtime\qemu\qemu-system-x86_64.exe" --image "$labRoot\debian.qcow2" --sha512 ($sum -split ' ')[0] --output "$labRoot\runs"
+    }
+    if ($Action -eq 'Test') {
+        npm.cmd --prefix ui run lint
+        npm.cmd --prefix ui test
+        dotnet run --project desktop/windows.tests/Cage.Windows.Tests.csproj
+        go test -p 2 -count=1 -timeout 9m ./internal/desktopclient ./internal/workbench ./internal/storagepath ./internal/managedproxy ./internal/exitpolicy ./internal/cage
+    }
+    if ($Action -eq 'Build') {
+        . ./scripts/windows-common.ps1
+        npm.cmd --prefix ui run build
+        $ver = (Get-Content internal/limaembed/lima-version -Raw).Trim()
+        $assets = 'internal\limaembed\assets'
+        New-Item -ItemType Directory -Force "$repo\$assets" | Out-Null
+        $guest = "$labRoot\lima-guestagent"
+        $osBefore = $env:GOOS
+        $archBefore = $env:GOARCH
+        try {
+            $env:GOOS = 'linux'
+            $env:GOARCH = 'amd64'
+            go build -trimpath -ldflags "-s -w -X github.com/lima-vm/lima/v2/pkg/version.Version=$ver" -o $guest github.com/lima-vm/lima/v2/cmd/lima-guestagent
+            $inputFile = [IO.File]::OpenRead($guest)
+            try {
+                $out = [IO.File]::Create("$repo\$assets\lima-guestagent.Linux-x86_64.gz")
+                try {
+                    $gzip = [IO.Compression.GZipStream]::new($out, [IO.Compression.CompressionLevel]::Fastest)
+                    try { $inputFile.CopyTo($gzip) } finally { $gzip.Dispose() }
+                } finally { $out.Dispose() }
+            } finally { $inputFile.Dispose() }
+        } finally {
+            $env:GOOS = $osBefore
+            $env:GOARCH = $archBefore
+        }
+        # Materialize tracked template aliases only in the ignored embed directory.
+        # Windows can check out Git symlinks as plain files containing a relative path.
+        $templates = "$repo\third_party\lima\templates"
+        $aliases = @{}
+        foreach ($line in (git ls-files -s third_party/lima/templates)) {
+            if ($line -match '^120000\s+([0-9a-f]+)\s+0\tthird_party/lima/templates/(.*)$') {
+                $aliases[$Matches[2]] = git cat-file blob $Matches[1]
+            }
+        }
+        foreach ($file in Get-ChildItem $templates -Recurse -File -Force) {
+            $rel = [IO.Path]::GetRelativePath($templates, $file.FullName).Replace('\','/')
+            $src = $file.FullName
+            if ($aliases.ContainsKey($rel)) {
+                $src = [IO.Path]::GetFullPath((Join-Path $file.DirectoryName $aliases[$rel]))
+                if (!$src.StartsWith("$templates\", [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid template link' }
+            }
+            $dest = "$repo\$assets\templates\$rel"
+            New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+            [IO.File]::Copy($src, $dest, $true)
+        }
+        New-CageTailnetAssets (Get-Command go).Source $labRoot
+        $tags = 'external_hcs,external_wsl2,yq_noxml,yq_nolua,yq_noini,yq_nohcl,yq_notoml,yq_noprops,yq_nocsv,yq_nouri,yq_nobase64,yq_nosh,yq_noshell'
+        # Leave the running integration fixture's bin directory alone.
+        $exe = "$labRoot\build\cage.exe"
+        go build -trimpath -tags $tags -ldflags "-s -w -X github.com/lima-vm/lima/v2/pkg/version.Version=$ver" -o $exe ./cmd/cage
+        & $exe verify-vm-assets
+        & $exe verify-web-assets
+    }
+} finally {
+    foreach ($key in $previous.Keys) {
+        [Environment]::SetEnvironmentVariable($key, $previous[$key], 'Process')
+    }
+    Pop-Location
+}

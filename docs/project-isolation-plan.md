@@ -1,6 +1,6 @@
 # Claude Cage 方案 C｜项目级独立环境改造方案与开发计划
 
-> 设计评审稿 · 基线 `main@112bef6b` · 开发分支 `dev` · 目标首发平台为 Windows 本机完整版。下文“现状”来自源码，“建议”和“验收”描述待实现的行为。尚未启动两台虚拟机验证。
+> 设计评审稿 · 基线 `main@112bef6b` · 开发分支 `dev` · 目标首发平台为 Windows 本机完整版。下文“现状”来自设计时的源码，“建议”和“验收”描述目标行为。Windows 双机可行性已验证，见 [P0 实测记录和复跑方法](p0-validation.md)。
 
 ## 1. 结论与用户体验
 
@@ -241,11 +241,11 @@ R/
 
 - 源码检出自用户指定仓库，基线版本为 [0.2.9-rc](../VERSION)。本次仅做设计、静态调用链核对和已有测试抽查，没有启动或改动用户的 Cage 环境。
 - Node.js v24.16.0 下运行项目布局、客户端连接、账号显示、API、剪贴板、远程显示、终端流等 13 个现有测试文件，**165 通过，0 失败**。这些测试是改造前基线，不能证明方案 C 已实现。
-- 本机当前 PowerShell 无法解析 `go` 命令。[主模块](../go.mod#L3) 指定 Go 1.26.10，[Tailnet 子模块](../tools/tailnet/go.mod#L3) 指定 1.27.3。[global.json](../global.json) 锁定 .NET SDK 10.0.404 且禁止滚动选择，当前仅检测到 10.0.300。P0 采用并行安装或独立构建目录，保留版本锁。
+- 初次检查时 PowerShell 无法解析 `go` 命令。[主模块](../go.mod#L3) 指定 Go 1.26.10，[Tailnet 子模块](../tools/tailnet/go.mod#L3) 指定 1.27.3。[global.json](../global.json) 锁定 .NET SDK 10.0.404 且禁止滚动选择，系统原有 10.0.300。P0 已在仓库外准备独立工具目录，保留版本锁。
 - 按 [Windows 构建说明](windows.md#L87) 完成工具链、前端依赖、虚拟化与测试存储预检后执行以下回归。首轮使用临时 profile，避免开发程序连接当前使用中的环境。
 
 ```powershell
-# 仓库根目录，待 P0 对齐构建环境后执行
+# 仓库根目录，使用已对齐的工具链。当前 Windows 实验机可直接使用 scripts/p0-windows.ps1
 go version
 dotnet --version
 npm ci --prefix ui
