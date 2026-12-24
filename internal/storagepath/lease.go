@@ -20,6 +20,12 @@ func StartupLease(profile string) (*os.File, error) {
 	return poolLease(filepath.Join(PoolRoot(profile), "project-start.lock"), true)
 }
 
+// ExitLease is separate from long-lived workspace grants. A stopped
+// project keeps its address even while another project holds a share.
+func ExitLease(root string) (*os.File, error) {
+	return poolLease(filepath.Join(root, "project-exits.lock"), true)
+}
+
 func poolLease(path string, exclusive bool) (*os.File, error) {
 	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
 		return nil, ErrProjectRecovery

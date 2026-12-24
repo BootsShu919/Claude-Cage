@@ -2,6 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { needsEnvironmentRestart, needsProxySetup } from "./onboarding-state.mjs";
 
+test("a managed node needs explicit approval before installation but reserves on grant", () => {
+  const node = { active: true, selected: "n", project_exit: {} };
+  assert.equal(needsProxySetup({}, {}, node), true);
+  node.project_exit.approved = "8.8.8.8";
+  assert.equal(needsProxySetup({}, {}, node), false);
+  node.project_exit.conflict = true;
+  assert.equal(needsProxySetup({}, {}, node), true);
+});
+
 test("only an applied Cage node completes setup", () => {
   assert.equal(needsProxySetup({}, {}, {}), true);
   assert.equal(

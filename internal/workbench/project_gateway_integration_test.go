@@ -208,6 +208,18 @@ func TestProjectGatewayExecutable(t *testing.T) {
 	}
 	old := selectProject(a, false)
 	createAccount("Test-A")
+	var proxy struct {
+		Exit *projectExitView `json:"project_exit"`
+	}
+	call("proxy", nil, &proxy, 200)
+	if proxy.Exit == nil || proxy.Exit.Configuration == "" || proxy.Exit.Approved != "" || proxy.Exit.Reserved {
+		t.Fatal("new project inherited an exit")
+	}
+	call("proxy/local-configs", nil, nil, 403)
+	call("proxy/import-local", map[string]string{"id": "local"}, nil, 403)
+	call("proxy/project-exit", map[string]string{"configuration": "stale"}, nil, 409)
+	call("proxy/project-exit", map[string]string{"configuration": proxy.Exit.Configuration, "confirm": "127.0.0.1"}, nil, 400)
+	call("proxy/project-exit", map[string]string{"configuration": proxy.Exit.Configuration, "confirm": "8.8.8.8"}, nil, 409)
 	call("environment/initialization", nil, nil, 200)
 	call("environment/initialization", map[string]string{"action": "begin"}, nil, 200)
 	call("environment/guest-systems", nil, nil, 200)

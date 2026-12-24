@@ -1,6 +1,25 @@
 .proxy-manager {
   margin-bottom: 28px;
 }
+.proxy-project-exit {
+  margin: 16px 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.proxy-project-exit p {
+  margin: 6px 0;
+  color: var(--muted);
+}
+.proxy-project-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
 .proxy-heading {
   display: flex;
   align-items: center;

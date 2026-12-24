@@ -399,6 +399,9 @@ func runMaintenanceScript(ctx context.Context, configPath string, cfg cage.Confi
 	if err := cfg.RequireManagedProxy(profile); err != nil {
 		return err
 	}
+	if err := cage.CheckProjectDownload(ctx, profile, cfg); err != nil {
+		return err
+	}
 	egress, err := cage.NewEgress(cfg)
 	if err != nil {
 		return err

@@ -19,6 +19,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 	gvDNS "github.com/containers/gvisor-tap-vsock/pkg/services/dns"
 	"github.com/miekg/dns"
 )
@@ -45,6 +46,9 @@ type nodeListener struct {
 }
 
 func (m *nodeListeners) prepare(id string) error {
+	if storagepath.Managed(filepath.Dir(m.configPath)) {
+		return errors.New("隔离项目仅允许使用项目代理")
+	}
 	if !validNodeID(id) {
 		return errors.New("代理节点标识无效")
 	}

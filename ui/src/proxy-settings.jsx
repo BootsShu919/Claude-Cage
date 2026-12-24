@@ -126,6 +126,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
   const [routeTest, setRouteTest] = useState(null);
   const [preferredMode, setPreferredMode] = useState(null);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [candidate, setCandidate] = useState(null);
   const [hostRefresh, setHostRefresh] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [readingFile, setReadingFile] = useState(false);
@@ -459,7 +460,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
       url: form.url,
       content: form.content,
       interval_hours: form.interval_hours,
-      host_download: form.host_download,
+      host_download: !(managed && proxy.revision) && form.host_download,
     };
     if (mode === "manual" && !form.id) {
       if (!manualValid) return;
@@ -550,6 +551,30 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
     (node) => node.blocked_reason && (savedNodeIDs.has(node.id) || (proxy?.route || []).includes(node.id)),
   );
   const active = Boolean(proxy?.active) && !needsMigration;
+  const exit = proxy?.project_exit;
+  const managed = !!getClientContext().project_id || !!exit;
+  const measured = candidate?.configuration === exit?.configuration &&
+    (!exit?.measured || candidate?.ip === exit.measured) ? candidate : null;
+  const verifyExit = async (confirm = "") => {
+    if (mutating.current || busy || !exit) return;
+    mutating.current = true;
+    setPending("project-exit");
+    setCandidate(null);
+    setError("");
+    setNotice("");
+    try {
+      const result = await api("/proxy/project-exit", { configuration: exit.configuration, confirm });
+      if (alive.current && !confirm) setCandidate(result);
+      await reload();
+      await onApplied();
+    } catch (e) {
+      if (alive.current) setError(e.message);
+      await reload().catch(() => {});
+    } finally {
+      mutating.current = false;
+      if (alive.current) setPending("");
+    }
+  };
   const routeTestKey = appliedRouteTestKey(proxy, active);
   const canTestRoute = Boolean(routeTestKey) && !routeChanged;
   const routeTestPending = pending === "route-test";
@@ -1215,7 +1240,26 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
         </div>
       )}
       {setupStepsStrip}
-      {!initializing && !importing && getClientContext().mode === "local" && <LocalConfigImport busy={busy} onImport={id => updateSource("import-local", { id })} />}
+      {exit && active && (
+        <section className="proxy-project-exit" aria-label={tr("静态 IP")}>
+          <strong>{tr("静态 IP")} · {proxy.network_open ? tr("已联网") : tr("外网未放行")}</strong>
+          <p>{tr("绑定的 IPv4 地址")} · {exit.approved || tr("出口待确认")} {exit.approved && (exit.reserved ? tr("已验证") : tr("状态待确认"))}</p>
+          <p>{tr("当前出口")} · {exit.measured || measured?.ip || tr("尚无检测记录")}</p>
+          {(measured?.checked_at || exit.checked_at) && <p className="field-help">{tr("检测于")} {new Date(exit.checked_at || measured?.checked_at).toLocaleString()}</p>}
+          {exit.issue && <p role="status">{exit.issue}</p>}
+          <div className="proxy-project-actions">
+            <button type="button" disabled={busy} onClick={() => verifyExit()}>{pending === "project-exit" ? tr("正在检测…") : tr("检测当前出口")}</button>
+            {measured && measured.ip !== exit.approved && (
+              <button type="button" className="primary" disabled={busy} onClick={() => verifyExit(measured.ip)}>
+                {exit.approved ? tr("确认更换") : tr("保存")} · {measured.ip}
+              </button>
+            )}
+            {!initializing && status.vm_running && exit.approved && !proxy.network_open && !status.network_paused &&
+              <button type="button" disabled={busy} onClick={() => api("/safety/check", {}).then(onApplied).catch(e => setError(e.message))}>{tr("运行网络与隔离检查")}</button>}
+          </div>
+        </section>
+      )}
+      {!initializing && !importing && !managed && getClientContext().mode === "local" && <LocalConfigImport busy={busy} onImport={id => updateSource("import-local", { id })} />}
       {!initializing && !importing && helpSection}
       {(!initializing && !importing || needsMigration) && (
         <div className="proxy-summary">
@@ -1309,7 +1353,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
           )}
           {scenarioPicker}
           {initializing && helpSection}
-          {initializing && getClientContext().mode === "local" && (
+          {initializing && !managed && getClientContext().mode === "local" && (
             <LocalConfigImport
               busy={busy}
               initializing
@@ -2098,7 +2142,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
             </div>
           ))}
           {/* Only the update button of a remote subscription uses it. */}
-          {proxy.sources.some((s) => s.remote) && (
+          {!managed && proxy.sources.some((s) => s.remote) && (
             <>
               <label className="check-line proxy-host-refresh">
                 <input
@@ -2188,7 +2232,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                       ))}
                     </InlineSelect>
                   </label>
-                  {!form.id && (
+                  {!form.id && (!managed || !proxy.revision) && (
                     <div className={`proxy-host-download-wrap${!active && !form.host_download ? " is-recommended" : ""}`}>
                       <label className="check-line">
                         <input

@@ -274,7 +274,11 @@ func serve(l *desktopclient.Listener, fullConfigPath string) (returned error) {
 			s.preferences.Keyboard = defaultKeyboard()
 		}
 		if _, e := os.Stat(configPath); os.IsNotExist(e) {
-			if err = writePrivate(configPath, defaultConfig()); err != nil {
+			cfg := defaultConfig()
+			if storagepath.Managed(profile) {
+				cfg.ExitPolicy = cage.ExitPolicy{Mode: "static", Scope: "country"}
+			}
+			if err = writePrivate(configPath, cfg); err != nil {
 				return err
 			}
 		}
@@ -295,6 +299,16 @@ func serve(l *desktopclient.Listener, fullConfigPath string) (returned error) {
 		// A previously running VM cannot keep an unmanaged endpoint online.
 		if cfg, e := loadConfig(configPath); e != nil || cfg.RequireManagedProxy(profile) != nil {
 			_ = s.closeProxyGate("尚未配置有效节点，外网保持关闭")
+		} else if storagepath.Managed(profile) && !s.networkPaused && s.vmRunning() {
+			// A restarted controller cannot inherit a legacy or orphaned grant.
+			// The usual expiry recovery will run all checks after attachment.
+			if client, e := s.gateClient(); e == nil {
+				if state, e := client.Status(context.Background()); e == nil && state.Mode == cage.GateOpen {
+					if closed, e := client.CloseObserved(context.Background(), state, "检查或监测授权已到期"); e == nil {
+						s.publishGate(closed)
+					}
+				}
+			}
 		}
 		if s.networkPaused {
 			_ = s.closeProxyGate("网络保持暂停，请手动恢复后再联网")
@@ -422,6 +436,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/proxy/delay", s.proxyDelay)
 	mux.HandleFunc("GET /api/proxy/connections", s.proxyConnections)
 	mux.HandleFunc("GET /api/proxy/logs", s.proxyLogs)
+	mux.HandleFunc("POST /api/proxy/project-exit", s.projectExit)
 	mux.HandleFunc("POST /api/proxy/{action}", s.proxyMutation)
 	mux.HandleFunc("POST /api/settings", s.saveSettings)
 	mux.HandleFunc("POST /api/restore", s.restore)

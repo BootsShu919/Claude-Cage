@@ -16,12 +16,13 @@ import (
 )
 
 const (
-	GateClosed        = "closed"
-	GateChecking      = "checking"
-	GateOpen          = "open"
-	GateLease         = 90 * time.Second
-	DiagnosticHost    = "198.18.0.254"
-	DiagnosticAddress = "198.18.0.254:80"
+	ProxyNotReadyReason = "内置代理未就绪；外网保持关闭"
+	GateClosed          = "closed"
+	GateChecking        = "checking"
+	GateOpen            = "open"
+	GateLease           = 90 * time.Second
+	DiagnosticHost      = "198.18.0.254"
+	DiagnosticAddress   = "198.18.0.254:80"
 )
 
 var ErrGateClosed = errors.New("Cage 外网未放行，请在工作台完成关键检查")
@@ -39,6 +40,8 @@ type GateCounters struct {
 }
 
 type GateStatus struct {
+	ExitGeneration        string        `json:"exit_generation,omitempty"`
+	ExitVerifiedAt        time.Time     `json:"exit_verified_at,omitzero"`
 	ChangedAt             time.Time     `json:"changed_at,omitzero"`
 	SupportsObservedClose bool          `json:"supports_observed_close,omitempty"`
 	Epoch                 uint64        `json:"epoch"`
@@ -62,6 +65,7 @@ type GateStatus struct {
 // Checking permits only the bounded synthetic diagnostic service. Public TCP
 // and arbitrary DNS remain closed until the complete report is accepted.
 type EgressGate struct {
+	project                           *projectGate
 	config                            Config
 	mu                                sync.Mutex
 	raw, diagnostic, failedDiagnostic *Egress
@@ -124,7 +128,7 @@ func (g *EgressGate) SyncProxyRevision(cfg Config) error {
 		(oldPolicy.CountryCode == "" || oldPolicy.CountryCode == newPolicy.CountryCode) &&
 		(oldPolicy.Region == "" || oldPolicy.Region == newPolicy.Region) &&
 		(oldPolicy.City == "" || oldPolicy.City == newPolicy.City)
-	if before.ProxyRevision != after.ProxyRevision || initialBinding {
+	if before.ProxyRevision != after.ProxyRevision || initialBinding || g.project != nil && g.state.Mode == GateClosed && newPolicy.Mode == "static" && newPolicy.IP != "" {
 		before.ExitPolicy, after.ExitPolicy = ExitPolicy{}, ExitPolicy{}
 	}
 	before.ProxyRevision, after.ProxyRevision = "", ""
@@ -135,6 +139,8 @@ func (g *EgressGate) SyncProxyRevision(cfg Config) error {
 	connections := g.transitionLocked(GateClosed, false, "代理节点已变更，等待重新检查")
 	g.config = cfg
 	g.state.Configuration = cfg.Fingerprint()
+	g.state.ExitGeneration = ""
+	g.state.ExitVerifiedAt = time.Time{}
 	g.state.Report = nil
 	g.mu.Unlock()
 	closeGateConnections(connections)
@@ -265,6 +271,14 @@ func (g *EgressGate) BeginCheck() error {
 	}
 	g.mu.Lock()
 	connections := g.transitionLocked(GateChecking, false, "关键检查进行中")
+	if err := g.beginProjectLocked(); err != nil {
+		g.transitionLocked(GateClosed, false, err.Error())
+		g.mu.Unlock()
+		closeGateConnections(connections)
+		return err
+	}
+	g.state.ExitGeneration = ""
+	g.state.ExitVerifiedAt = time.Time{}
 	g.state.CheckID = hex.EncodeToString(id[:])
 	g.state.CheckStartedAt = time.Now()
 	g.probeRequests = 0
@@ -294,7 +308,9 @@ func (g *EgressGate) setFault(fault bool, expectedEpoch *uint64) error {
 	return nil
 }
 
-func (g *EgressGate) Grant(report SafetyReport) error {
+func (g *EgressGate) Grant(report SafetyReport) error { return g.grant(report, ProjectExitSample{}) }
+
+func (g *EgressGate) grant(report SafetyReport, sample ProjectExitSample) error {
 	g.mu.Lock()
 	if g.state.Mode != GateChecking || !g.validLocked(g.epoch) || report.CheckID != g.state.CheckID || report.CreatedAt.Before(g.state.CheckStartedAt) {
 		g.mu.Unlock()
@@ -302,6 +318,12 @@ func (g *EgressGate) Grant(report SafetyReport) error {
 	}
 	if err := report.Authorizes(g.state.RunID, g.state.Configuration, time.Now()); err != nil {
 		g.mu.Unlock()
+		return err
+	}
+	if err := g.grantProjectLocked(sample); err != nil {
+		connections := g.transitionLocked(GateClosed, false, err.Error())
+		g.mu.Unlock()
+		closeGateConnections(connections)
 		return err
 	}
 	connections := g.transitionLocked(GateOpen, false, "")
@@ -315,12 +337,27 @@ func (g *EgressGate) Grant(report SafetyReport) error {
 }
 
 func (g *EgressGate) Renew(reportID string) error {
+	return g.renew(reportID, ProjectExitSample{}, "", 0, "")
+}
+
+func (g *EgressGate) renew(reportID string, sample ProjectExitSample, version string, epoch uint64, configuration string) error {
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	var closed []*gateConn
+	defer func() { g.mu.Unlock(); closeGateConnections(closed) }()
 	if g.state.Mode != GateOpen || !g.validLocked(g.epoch) || g.state.Report == nil || g.state.Report.ID != reportID {
 		return ErrGateClosed
 	}
+	if g.project != nil && version != "" && (epoch != g.epoch || configuration != g.state.Configuration) {
+		return ErrObservationSuperseded
+	}
 	if err := g.state.Report.Authorizes(g.state.RunID, g.state.Configuration, time.Now()); err != nil {
+		if g.project != nil {
+			closed = g.transitionLocked(GateClosed, false, err.Error())
+		}
+		return err
+	}
+	if err := g.renewProjectLocked(sample, version); err != nil {
+		closed = g.transitionLocked(GateClosed, false, err.Error())
 		return err
 	}
 	g.armReportLeaseLocked(*g.state.Report)
@@ -340,7 +377,7 @@ func (g *EgressGate) Allows(network string, dst netip.AddrPort) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	active := g.validLocked(g.epoch)
-	if active && g.state.Mode == GateChecking && network == "tcp" && dst.String() == DiagnosticAddress {
+	if active && g.diagnosticsAllowedLocked() && network == "tcp" && dst.String() == DiagnosticAddress {
 		return true
 	}
 	public := g.raw.Allows(network, dst)
@@ -365,7 +402,7 @@ func (g *EgressGate) Allows(network string, dst netip.AddrPort) bool {
 func (g *EgressGate) operation(ctx context.Context, diagnostic bool) (context.Context, func(), uint64, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.validLocked(g.epoch) || (!diagnostic && g.state.Mode != GateOpen) || (diagnostic && g.state.Mode != GateChecking) {
+	if !g.validLocked(g.epoch) || (!diagnostic && g.state.Mode != GateOpen) || (diagnostic && !g.diagnosticsAllowedLocked()) {
 		return nil, nil, 0, ErrGateClosed
 	}
 	child, cancel := context.WithCancel(ctx)
@@ -422,6 +459,18 @@ func (g *EgressGate) dialDNS(ctx context.Context, network, addr string) (net.Con
 	defer done()
 	c, err := g.raw.DialContext(ctx, network, addr)
 	if err != nil {
+		// Only the TCP dial to the loopback proxy (or its authentication)
+		// proves a local outage. A remote site's refusal is not a proxy loss.
+		var op *net.OpError
+		if ctx.Err() == nil && (errors.Is(err, errSOCKSAuth) || errors.As(err, &op) && op.Op == "dial" && op.Addr != nil && op.Addr.String() == g.raw.upstream.Host) {
+			g.mu.Lock()
+			var closed []*gateConn
+			if g.project != nil && g.validLocked(epoch) {
+				closed = g.transitionLocked(GateClosed, false, ProxyNotReadyReason)
+			}
+			g.mu.Unlock()
+			closeGateConnections(closed)
+		}
 		return nil, err
 	}
 	return g.track(c, epoch)

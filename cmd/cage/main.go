@@ -664,9 +664,17 @@ func run() int {
 	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "ftp_proxy", "no_proxy", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} {
 		os.Unsetenv(name)
 	}
-	// Lima's host-side image downloader follows system proxy settings/TUN.
-	// Guest traffic keeps the isolated hostagent hooks in limaembed.Run.
-	http.DefaultTransport = hostproxy.NewTransport()
+	// This child owns Lima's process-wide image transport. Stop must
+	// remain possible even with no proxy or a damaged exit registry.
+	if args[0] == "setup" || args[0] == "vm-start" || args[0] == "update-tools" {
+		transport, e := cage.ImageTransport(context.Background(), profile, cfg)
+		if e != nil {
+			return fail(e)
+		}
+		http.DefaultTransport = transport
+	} else {
+		http.DefaultTransport = hostproxy.NewTransport()
+	}
 	if args[0] == "proxy-start" || args[0] == "proxy-stop" {
 		if err := proxyCommand(args[0], filepath.Dir(path), cfg); err != nil {
 			return fail(err)

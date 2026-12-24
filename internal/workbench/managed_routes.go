@@ -21,6 +21,8 @@ func managedRoutes(next http.Handler) http.Handler {
 
 func managedAPI(method, path string) bool {
 	switch path {
+	case "/api/proxy/local-configs", "/api/proxy/import-local":
+		return false
 	case "/api/environment/guest-systems":
 		return method == http.MethodGet
 	case "/api/environment/initialization":

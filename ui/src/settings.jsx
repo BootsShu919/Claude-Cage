@@ -455,7 +455,7 @@ export function SettingsPanel({
                     </div>
                   </div>
                 </div>
-                <section className="network-exit-policy" aria-label={tr("IP 变化规则")}>
+                {!getClientContext().project_id && <section className="network-exit-policy" aria-label={tr("IP 变化规则")}>
                   <ExitPolicyFields
                     value={draft.exit_policy}
                     onChange={(value) => update("exit_policy", value)}
@@ -465,7 +465,7 @@ export function SettingsPanel({
                     probing={probing}
                     showProbe={false}
                   />
-                </section>
+                </section>}
                 <details className="settings-disclosure-card">
                   <summary>
                     <SlidersHorizontal size={15} />

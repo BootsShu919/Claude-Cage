@@ -1,6 +1,7 @@
 // Starting always requires a node applied by the Cage proxy manager.
 export function needsProxySetup(_settings, _status, proxy) {
-  return !(proxy?.active && proxy?.selected);
+  const exit = proxy?.project_exit;
+  return !(proxy?.active && proxy?.selected) || Boolean(exit && (!exit.approved || exit.conflict));
 }
 
 // The egress gate reports a changed exit or environment configuration as this

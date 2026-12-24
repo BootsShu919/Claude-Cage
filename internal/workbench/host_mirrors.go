@@ -170,6 +170,10 @@ func (s *Server) hostDebianMirrors(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "请先应用代理节点，再测量软件源速度。", http.StatusConflict)
 		return
 	}
+	if err = cage.CheckProjectDownload(r.Context(), s.profile, cfg); err != nil {
+		requestError(w, err)
+		return
+	}
 	client, closeIdle, err := mirrorProbeClient(cfg)
 	if err != nil {
 		requestError(w, err)

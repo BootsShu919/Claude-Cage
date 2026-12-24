@@ -28,6 +28,8 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/projectexit"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
@@ -35,14 +37,24 @@ import (
 var guestSafetyProbe string
 
 type safetyState struct {
-	interruption *networkInterruption
-	pauseVersion uint64
-	monitorError string
-	Gate         *cage.GateStatus   `json:"gate,omitempty"`
-	Report       *cage.SafetyReport `json:"report,omitempty"`
-	Error        string             `json:"error,omitempty"`
-	ExitIP       string             `json:"exit_ip,omitempty"`
-	VerifiedAt   time.Time          `json:"verified_at,omitempty"`
+	exitConfiguration string
+	exitMeasuredAt    time.Time
+	interruption      *networkInterruption
+	pauseVersion      uint64
+	monitorError      string
+	Gate              *cage.GateStatus   `json:"gate,omitempty"`
+	Report            *cage.SafetyReport `json:"report,omitempty"`
+	Error             string             `json:"error,omitempty"`
+	ExitIP            string             `json:"exit_ip,omitempty"`
+	VerifiedAt        time.Time          `json:"verified_at,omitempty"`
+}
+
+// Called under s.mu. Record even a rejected sample, so the project view
+// can show the drift instead of presenting the last successful grant as current.
+func (s *safetyState) recordExit(ip, configuration string) {
+	s.ExitIP = ip
+	s.exitConfiguration = configuration
+	s.exitMeasuredAt = time.Now().UTC()
 }
 
 type networkObservation struct {
@@ -258,7 +270,7 @@ func (s *Server) finishLocationProbe(ctx context.Context, observed *cage.GateSta
 	if probeErr != nil && loc.IP == "" {
 		reason = diagnostics.Redact(usererror.Display("读取代理出口", probeErr, "请重新检测。").Error())
 	}
-	if client != nil && observed.Mode == cage.GateOpen && loc.IP == "" && cage.ExitProbeTransient(probeErr) {
+	if !storagepath.Managed(s.profile) && client != nil && observed.Mode == cage.GateOpen && loc.IP == "" && cage.ExitProbeTransient(probeErr) {
 		// Existing monitor owns retries. This read neither cancels a monitor nor
 		// grants more time. Closed and checking gates cannot enter this path.
 		s.mu.Lock()
@@ -295,7 +307,7 @@ func (s *Server) finishLocationProbe(ctx context.Context, observed *cage.GateSta
 		s.location = nil
 	}
 	s.recordLocationProbeLocked(loc, probeErr)
-	s.safety.ExitIP = loc.IP
+	s.safety.recordExit(loc.IP, current.Fingerprint())
 	if unsafe {
 		s.safety.Error, s.safety.monitorError = reason, reason
 	}
@@ -1149,7 +1161,16 @@ func (s *Server) runSafetyCheck() (returned error) {
 	if err := s.warmColdRoute(ctx, client, previous, state); err != nil {
 		return err
 	}
-	if cfg.ExitPolicy.NeedsBinding() {
+	managed := storagepath.Managed(s.profile)
+	if managed {
+		if cfg.ExitPolicy.Mode != "static" || !projectexit.Public(cfg.ExitPolicy.IP) {
+			return projectexit.ErrStatic
+		}
+		if err = cage.CheckProjectProxy(ctx, s.profile, cfg); err != nil {
+			return err
+		}
+	}
+	if !managed && cfg.ExitPolicy.NeedsBinding() {
 		s.setMessage("正在首次绑定此出口节点的 IP 或地区…")
 		s.mu.Lock()
 		options := locationOptions(s.preferences)
@@ -1318,6 +1339,7 @@ func (s *Server) runSafetyCheck() (returned error) {
 		}
 	}
 	s.setMessage("正在通过固定检测通道检查代理与 DNS…")
+	exitStarted := time.Now().UTC()
 	network, err := s.terminalNetworkObservation(ctx, after, client.Status)
 	if err != nil {
 		return err
@@ -1380,6 +1402,7 @@ func (s *Server) runSafetyCheck() (returned error) {
 	s.setMessage("正在核对静态 IP 或动态地区范围…")
 	hostIP, hostErr := cage.ProbeExitIP(ctx, cfg)
 	_ = diagnostics.New(s.profile).Record("info", "safety-probe", fmt.Sprintf("stage=host-exit error=%v ip=%s", hostErr, hostIP))
+	sample := cage.ProjectExitSample{Project: filepath.Base(s.profile), Host: hostIP, Terminal: network.Egress.IP, Browser: browser.Network.IP, Started: exitStarted}
 	result, message := cage.CheckPassed, "终端、浏览器与宿主检测出口均未命中大陆网段，定位为非中国大陆且符合已保存的 IP 变化规则；此结论限于检测采样"
 	if missing := incompleteExitSamples(hostIP, hostErr, network.Egress, network.err, browser.Network, browserErr); missing != "" {
 		result, message = cage.CheckUnknown, missing
@@ -1395,6 +1418,11 @@ func (s *Server) runSafetyCheck() (returned error) {
 			}
 		}
 	}
+	if managed && result == cage.CheckPassed {
+		if e := sample.Validate(s.profile, cfg, state.CheckStartedAt, time.Now()); e != nil {
+			result, message = cage.CheckFailed, e.Error()
+		}
+	}
 	set("exit_consistency", result, message, "选择非中国大陆出口，并核对静态 IP 或允许地区；静态 IP 和不限地区均须确认出口国家，已有基准不会随重检改变")
 	report.Checks = append(report.Checks, cage.SafetyCheck{ID: "third_party_reputation", Title: "第三方 IP 信誉", State: cage.CheckUnknown, CheckedAt: time.Now(), Evidence: "未自动获取社区评分。可在 Cage 浏览器中打开补充检查；结果不替代底层隔离证据。"})
 	s.mu.Lock()
@@ -1405,7 +1433,7 @@ func (s *Server) runSafetyCheck() (returned error) {
 	}
 	s.publishReport(report)
 	s.mu.Lock()
-	s.safety.ExitIP = hostIP
+	s.safety.recordExit(hostIP, cfg.Fingerprint())
 	s.mu.Unlock()
 	if err = report.Authorizes(state.RunID, cfg.Fingerprint(), time.Now()); err != nil {
 		return err
@@ -1418,7 +1446,11 @@ func (s *Server) runSafetyCheck() (returned error) {
 	if paused || ctx.Err() != nil {
 		return errors.New("检测已取消，外网保持关闭")
 	}
-	state, err = client.Grant(ctx, report)
+	if managed {
+		state, err = client.GrantProject(ctx, report, sample)
+	} else {
+		state, err = client.Grant(ctx, report)
+	}
 	if err != nil {
 		return err
 	}
@@ -1562,6 +1594,9 @@ func (s *Server) monitorSafetyWithProbe(probe func(context.Context, cage.Config)
 		}
 		return
 	}
+	managed := storagepath.Managed(s.profile)
+	var projectSample cage.ProjectExitSample
+	started := time.Now().UTC()
 	var issue, closeWait string
 	var recoverable bool
 	cfg, err := loadConfig(s.configPath)
@@ -1583,7 +1618,7 @@ func (s *Server) monitorSafetyWithProbe(probe func(context.Context, cage.Config)
 		ip, err = probe(ctx, cfg)
 		timing.stage("exit_ip")
 		if err != nil {
-			if cage.ExitProbeTransient(err) && ctx.Err() == nil && s.deferTimedOutExitProbe(ctx, client, state) {
+			if !managed && cage.ExitProbeTransient(err) && ctx.Err() == nil && s.deferTimedOutExitProbe(ctx, client, state) {
 				timing.result = "exit_timeout_retry"
 				return
 			}
@@ -1601,7 +1636,14 @@ func (s *Server) monitorSafetyWithProbe(probe func(context.Context, cage.Config)
 	if issue == "" {
 		issue, recoverable = s.monitorGuestSettings(ctx, cfg, timing)
 	}
-	if issue == "" {
+	if issue == "" && managed {
+		projectSample, err = s.projectMonitorSample(ctx, client, state, cfg, ip, started)
+		if err != nil {
+			issue = err.Error()
+			recoverable = true
+		}
+	}
+	if issue == "" && !managed {
 		browser, e := s.browserObservation(ctx, cfg, false)
 		if e != nil {
 			s.closeIdleBrowserConnections()
@@ -1638,7 +1680,7 @@ func (s *Server) monitorSafetyWithProbe(probe func(context.Context, cage.Config)
 	if issue != "" {
 		timing.result = "observation_failed"
 	}
-	s.finishSafetyObservation(ctx, client, state, ip, issue, recoverable, closeWait)
+	s.finishSafetySample(ctx, client, state, ip, issue, recoverable, closeWait, projectSample)
 	timing.stage("finish_observation")
 }
 
@@ -1782,6 +1824,9 @@ func (s *Server) finishSafetyMonitor(ctx context.Context, client *cage.GateClien
 }
 
 func (s *Server) finishSafetyObservation(ctx context.Context, client *cage.GateClient, state cage.GateStatus, ip, issue string, recoverable bool, wait string) {
+	s.finishSafetySample(ctx, client, state, ip, issue, recoverable, wait, cage.ProjectExitSample{})
+}
+func (s *Server) finishSafetySample(ctx context.Context, client *cage.GateClient, state cage.GateStatus, ip, issue string, recoverable bool, wait string, sample cage.ProjectExitSample) {
 	timing := s.startMonitorTiming()
 	timing.until = state.Until
 	defer s.recordMonitorTiming("renewal", timing)
@@ -1816,12 +1861,18 @@ func (s *Server) finishSafetyObservation(ctx context.Context, client *cage.GateC
 		}
 		s.mu.Lock()
 		s.safety.Error = issue
-		s.safety.ExitIP = ip
+		s.safety.recordExit(ip, state.Configuration)
 		s.safety.monitorError = issue
 		s.mu.Unlock()
 		return
 	}
-	renewed, err := client.Renew(ctx, state.Report.ID)
+	var renewed cage.GateStatus
+	var err error
+	if storagepath.Managed(s.profile) {
+		renewed, err = client.RenewProject(ctx, state, sample)
+	} else {
+		renewed, err = client.Renew(ctx, state.Report.ID)
+	}
 	timing.stage("gate_renew")
 	if err != nil {
 		timing.result = "renew_failed"
@@ -1846,6 +1897,6 @@ func (s *Server) finishSafetyObservation(ctx context.Context, client *cage.GateC
 	s.safety.Error = ""
 	s.safety.monitorError = ""
 	s.exitProbeError = ""
-	s.safety.ExitIP = ip
+	s.safety.recordExit(ip, state.Configuration)
 	s.mu.Unlock()
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
@@ -176,7 +177,7 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 	if p.AutoPort && p.Revision == "" {
 		port = 0
 	}
-	jsonReply(w, map[string]any{"route": route, "route_hops": routeHops, "route_error": routeError, "sources": sources, "selected": p.Selected, "port": port, "running": running, "active": active, "state": state, "state_label": label, "network_open": state == "ready", "core_available": coreErr == nil, "core_error": coreError, "version": version.Version, "revision": p.Revision, "bootstrap_dns": strings.Join(p.NodeResolvers(), "、"), "udp_blocked": true, "ipv6_blocked": true})
+	jsonReply(w, map[string]any{"project_exit": s.projectExitView(cfg), "route": route, "route_hops": routeHops, "route_error": routeError, "sources": sources, "selected": p.Selected, "port": port, "running": running, "active": active, "state": state, "state_label": label, "network_open": state == "ready", "core_available": coreErr == nil, "core_error": coreError, "version": version.Version, "revision": p.Revision, "bootstrap_dns": strings.Join(p.NodeResolvers(), "、"), "udp_blocked": true, "ipv6_blocked": true})
 }
 func (s *Server) proxyMutation(w http.ResponseWriter, r *http.Request) {
 	if r.PathValue("action") == "import-local" && !s.requireLocalConfigAccess(w, r) {
@@ -335,6 +336,9 @@ func (s *Server) subscriptionClient(host bool) (*http.Client, error) {
 		return nil, err
 	}
 	if host {
+		if storagepath.Managed(s.profile) && (cfg.ProxyRevision != "" || cfg.ExitPolicy.IP != "") {
+			return nil, errors.New("项目已应用节点，更新订阅必须使用项目代理")
+		}
 		return managedproxy.BootstrapClientWith(cfg.BootstrapEndpoints()), nil
 	}
 	if err = cfg.RequireManagedProxy(s.profile); err != nil {
@@ -735,7 +739,16 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, opt proxyAppl
 	}()
 	p.Revision = managedproxy.Token()
 	cfg := old
-	cfg.ExitPolicy = selectProxyExitPolicy(&p, previous, old.ExitPolicy, opt.selectExit)
+	if storagepath.Managed(s.profile) {
+		// The project owns the confirmed address across node changes and
+		// subscription refreshes. Never adopt a node's historical policy.
+		if old.ExitPolicy.Mode != "static" {
+			cfg.ExitPolicy = cage.ExitPolicy{Mode: "static", Scope: "country"}
+		}
+		p.ExitPolicies = map[string]cage.ExitPolicy{p.Selected: cfg.ExitPolicy}
+	} else {
+		cfg.ExitPolicy = selectProxyExitPolicy(&p, previous, old.ExitPolicy, opt.selectExit)
+	}
 	if err := p.Save(s.profile); err != nil {
 		return err
 	}
@@ -1090,7 +1103,7 @@ func (s *Server) retireLocalProxyCore() error {
 	return nil
 }
 
-const proxyNotReadyReason = "内置代理未就绪；外网保持关闭"
+const proxyNotReadyReason = cage.ProxyNotReadyReason
 
 func (s *Server) checkProxyHealth() {
 	s.checkProxyHealthWith(managedproxy.RunningStage)

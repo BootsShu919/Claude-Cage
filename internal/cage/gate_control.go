@@ -41,8 +41,10 @@ var ErrObservationSuperseded = errors.New("联网检测所属的授权已失效"
 var ErrGateNotListening = errors.New("网络门槛控制器未监听")
 
 type gateCommand struct {
-	ExpectedEpoch uint64 `json:"expected_epoch,omitempty"`
-	Configuration string `json:"configuration,omitempty"`
+	Exit           *ProjectExitSample `json:"exit,omitempty"`
+	ExitGeneration string             `json:"exit_generation,omitempty"`
+	ExpectedEpoch  uint64             `json:"expected_epoch,omitempty"`
+	Configuration  string             `json:"configuration,omitempty"`
 
 	Action   string        `json:"action"`
 	Fault    bool          `json:"fault,omitempty"`
@@ -54,6 +56,9 @@ type gateCommand struct {
 // StartGateControl publishes an authenticated Unix endpoint in host-private
 // storage. It creates no TCP listener or guest-visible control credential.
 func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(), error) {
+	if err := gate.bindProject(configPath); err != nil {
+		return nil, err
+	}
 	base, err := gateSocketBase(filepath.Dir(configPath))
 	if err != nil {
 		return nil, err
@@ -165,6 +170,10 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 					return
 				}
 			}
+			var sample ProjectExitSample
+			if command.Exit != nil {
+				sample = *command.Exit
+			}
 			switch command.Action {
 			case "proxy-revision":
 				operationError = gate.SyncProxyRevision(cfg)
@@ -205,10 +214,14 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 				if command.Report == nil {
 					operationError = errors.New("检测报告缺失")
 				} else {
-					operationError = gate.Grant(*command.Report)
+					operationError = gate.grant(*command.Report, sample)
 				}
 			case "renew":
-				operationError = gate.Renew(command.ReportID)
+				operationError = gate.renew(command.ReportID, sample, command.ExitGeneration, command.ExpectedEpoch, command.Configuration)
+				if errors.Is(operationError, ErrObservationSuperseded) {
+					w.WriteHeader(http.StatusPreconditionFailed)
+					return
+				}
 			case "close-observed":
 				if !gate.closeObserved(record.RunID, command.Configuration, command.ExpectedEpoch, command.Reason) {
 					w.WriteHeader(http.StatusPreconditionFailed)
@@ -255,6 +268,7 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 		defer ticker.Stop()
 		// Reread every second; only unchanged proxy store bytes skip the parse.
 		var applied managedproxy.AppliedCheck
+		lastWatch := time.Now().UTC()
 		for {
 			select {
 			case <-ctx.Done():
@@ -276,6 +290,9 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 						_ = diagnostics.New(filepath.Dir(configPath)).Record("warn", "network-gate", "action=close cause="+cause+" recovery=network.check")
 					}
 				}
+				now := time.Now().UTC()
+				gate.checkProjectLease(lastWatch, now)
+				lastWatch = now
 				controlMu.Unlock()
 			}
 		}
@@ -379,6 +396,15 @@ func (c *GateClient) SetObservedFault(ctx context.Context, observed GateStatus, 
 	return c.SetFault(ctx, fault)
 }
 
+func (c *GateClient) GrantProject(ctx context.Context, report SafetyReport, sample ProjectExitSample) (GateStatus, error) {
+	return c.request(ctx, &gateCommand{Action: "grant", Report: &report, Exit: &sample})
+}
+func (c *GateClient) RenewProject(ctx context.Context, state GateStatus, sample ProjectExitSample) (GateStatus, error) {
+	if state.Report == nil || state.ExitGeneration == "" || state.RunID != c.record.RunID {
+		return GateStatus{}, ErrObservationSuperseded
+	}
+	return c.request(ctx, &gateCommand{Action: "renew", ReportID: state.Report.ID, Exit: &sample, ExitGeneration: state.ExitGeneration, ExpectedEpoch: state.Epoch, Configuration: state.Configuration})
+}
 func (c *GateClient) Grant(ctx context.Context, report SafetyReport) (GateStatus, error) {
 	return c.request(ctx, &gateCommand{Action: "grant", Report: &report})
 }

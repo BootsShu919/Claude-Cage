@@ -292,6 +292,7 @@ function Initialization({ initial, onComplete }) {
     }
     if (proxyDirty || proxySetupState?.blockReason === "unapplied") return { ready: false, text: tr("请先点击上方「应用代理」生效") };
     if (proxySetupState?.blockReason === "empty") return { ready: false, text: tr("请先导入节点并应用代理，即可开始安装") };
+    if (proxy?.active && proxy.project_exit && !proxy.project_exit.approved) return { ready: false, text: tr("出口待确认") };
     if (needsProxySetup(null, status, proxy)) return { ready: false, text: tr("请选择节点并点击「应用代理」，即可开始安装") };
     if (dnsDirty) return { ready: false, text: tr("有尚未保存的修改") };
     return null;
@@ -321,7 +322,7 @@ function Initialization({ initial, onComplete }) {
             {status.ready && network.mode !== "open" && !busy && !needsRestart && <>
               <div className="initialization-network"><p>{status.safety?.error || job.error || status.network_error || tr("客机已经连接，请完成网络和隔离检查后进入工作台。")}</p><button disabled={Boolean(connectionError)} onClick={checkNetwork}>{tr("运行网络与隔离检查")}</button></div>
             </>}
-            {progress?.setup_progress.phase === "image" && <p>{tr("系统镜像遵循主机代理设置。下载失败时，可在操作详情中查看当前文件和重试记录。客机内的联网请求使用 Cage 代理。")}</p>}
+            {!proxy?.project_exit && progress?.setup_progress.phase === "image" && <p>{tr("系统镜像遵循主机代理设置。下载失败时，可在操作详情中查看当前文件和重试记录。客机内的联网请求使用 Cage 代理。")}</p>}
             <div className="initialization-recovery">{canReselect && <button disabled={busy} onClick={() => setStep("system")}>{tr("查看或撤销原安装选择")}</button>}<button onClick={() => { if (failed) setDnsOpen(true); setStep("proxy"); }} disabled={busy}>{tr("检查 Cage 代理配置")}</button>{!progress && <button onClick={() => setDetails(true)}>{tr("查看操作详情")}</button>}</div>
           </>)}
         </div>
