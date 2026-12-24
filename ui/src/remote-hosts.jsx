@@ -11,6 +11,7 @@ import {
   Check,
   Computer,
   LoaderCircle,
+  LockKeyhole,
   Plus,
   RefreshCw,
   Server,
@@ -202,6 +203,26 @@ function Environment({ context, refresh, children }) {
   const [decision, setDecision] = useState(null);
   const [localLocked, setLocalLocked] = useState(false);
   const [localStatus, setLocalStatus] = useState(null);
+  const [catalog, setCatalog] = useState(null);
+  const [catalogError, setCatalogError] = useState("");
+  useEffect(() => {
+    if (!context.project_envs || (!expanded && ready)) return;
+    let live = true, timer;
+    async function poll() {
+      try {
+        const result = await api("/client/project-envs");
+        if (live && result.connection_id === context.connection_id) {
+          setCatalog(result);
+          setCatalogError("");
+        }
+      } catch (e) {
+        if (live) { setCatalog(null); setCatalogError(e.message); }
+      }
+      if (live) timer = setTimeout(poll, 5000);
+    }
+    poll();
+    return () => { live = false; clearTimeout(timer); };
+  }, [context.connection_id, context.project_envs, expanded, ready]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [obsoleteFailure, setObsoleteFailure] = useState("");
@@ -216,7 +237,7 @@ function Environment({ context, refresh, children }) {
   const [stayInSSH, setStayInSSH] = useState(() =>
     sessionStorage.getItem("cage-disconnected-generation") === context.connection_id
   );
-  const mayEnterLocal = awaitingTarget && !stayInSSH && context.candidate?.mode !== "remote";
+  const mayEnterLocal = awaitingTarget && !context.project_envs && !stayInSSH && context.candidate?.mode !== "remote";
   const windowOnlyChooser = mayEnterLocal && context.window_only && !expanded;
   const existingLocal = localStatus?.known && localStatus.service_running && localStatus.controller_id;
   const defaultLocal = mayEnterLocal && (!context.window_only || (windowOnlyChooser && !context.candidate && existingLocal));
@@ -252,7 +273,7 @@ function Environment({ context, refresh, children }) {
   const hostName = remote
     ? context.name || "远程主机"
     : local
-      ? "本机环境"
+      ? context.name || "本机环境"
       : "选择工作环境";
   const route = () => ({ connection_id: context.connection_id || "" });
   const hostRead = useRef(0);
@@ -388,7 +409,7 @@ function Environment({ context, refresh, children }) {
           : {}),
       });
     } catch (e) {
-      if (action === "auto" && e.status === 409 && pending.mode === "remote") {
+      if (!context.project_id && action === "auto" && e.status === 409 && pending.mode === "remote") {
         const result = await readLocal();
         if (occupied(result) || !result.known) {
           setDecision({ pending, status: result });
@@ -416,7 +437,7 @@ function Environment({ context, refresh, children }) {
     await refresh();
   }
   async function verified(pending) {
-    if (pending.mode === "remote") {
+    if (pending.mode === "remote" && !context.project_id) {
       const status = await readLocal();
       if (!status.known || occupied(status)) {
         setDecision({ pending, status });
@@ -429,7 +450,7 @@ function Environment({ context, refresh, children }) {
   // explicitly resume a verified candidate without applying another window's choice.
   async function requestTarget(
     mode,
-    { item = null, secret = "", cancelled = false, deploy = false, macConfirmation, controllerID = "" } = {},
+    { item = null, secret = "", cancelled = false, deploy = false, macConfirmation, project = null, controllerID = "" } = {},
   ) {
     setPassword("");
     const target = item ? { host_id: item.id, passphrase: secret, deploy, mac_confirmation: macConfirmation } : {};
@@ -452,6 +473,7 @@ function Environment({ context, refresh, children }) {
       ...route(),
       mode,
       ...target,
+      ...(project ? { project_id: project.id, revision: project.revision } : {}),
       ...(controllerID ? { local_controller_id: controllerID } : {}),
     });
     const request = ++serial.current;
@@ -579,10 +601,20 @@ function Environment({ context, refresh, children }) {
       {tr("返回本机解锁")}
     </button>
   );
+  async function reconnect() {
+    if (!context.project_id) return requestTarget("local");
+    const current = await api("/client/project-envs");
+    if (current.connection_id !== context.connection_id) return;
+    const row = current.projects.find(p => p.id === context.project_id);
+    if (!row?.known || (context.window_only && !row.controller_id))
+      throw new Error(tr("连接状态待确认"));
+    return requestTarget("local", { project: { id: row.id, revision: current.revision },
+      controllerID: context.window_only ? row.controller_id : "" });
+  }
   const access = {
     expanded: showHosts,
     open: openSidebar,
-    reconnectLocal: gateway ? () => act("local", () => requestTarget("local", { cancelled: true })) : undefined,
+    reconnectLocal: gateway ? () => act("local", reconnect) : undefined,
   };
   const showBackground =
     gateway &&
@@ -593,7 +625,7 @@ function Environment({ context, refresh, children }) {
       localStatus.service_running);
   return (
     <Navigation.Provider value={access}>
-      {!local && !defaultLocal && <header className="client-toolbar">
+      {(!local || context.project_id) && !defaultLocal && <header className="client-toolbar">
         {local ? (
           <Computer size={16} />
         ) : remote ? (
@@ -610,7 +642,7 @@ function Environment({ context, refresh, children }) {
         {ready && !showHosts && (
           <button className="ssh-fallback" onClick={openSidebar}>
             <Server size={15} />
-            {tr("SSH 主机")}
+            {tr(context.project_envs ? "选择工作环境" : "SSH 主机")}
           </button>
         )}
       </header>}
@@ -654,12 +686,12 @@ function Environment({ context, refresh, children }) {
         {showHosts && (
           <aside
             className="workspace-sidebar ssh-sidebar"
-            aria-label={tr("SSH 主机")}
+            aria-label={tr(context.project_envs ? "选择工作环境" : "SSH 主机")}
           >
             <div className="sidebar-top">
               <span className="sidebar-brand">
                 <Server size={18} />
-                {tr("SSH 主机")}
+                {tr(context.project_envs ? "选择工作环境" : "SSH 主机")}
               </span>
               {ready && (
                 <button
@@ -673,6 +705,27 @@ function Environment({ context, refresh, children }) {
               )}
             </div>
             <div className="ssh-sidebar-body">
+              {catalogError && <p className="error-message" role="alert">{catalogError}</p>}
+              {catalog && <section aria-label={tr("Cage 隔离环境")}>
+                <div className="ssh-list-heading"><span>{tr("Cage 隔离环境")}</span></div>
+                {catalog.projects.filter(p => !p.archived).map(p => {
+                  const current = context.project_id === p.id && ready && p.service_running;
+                  const project = { ...p, revision: catalog.revision };
+                  const state = !p.known ? "连接状态待确认" : p.busy ? "正在处理" : p.running ? "运行中" : p.service_running ? "已连接" : "已停止";
+                  return <div key={p.id} className="project-env-row">
+                    <button className="ssh-host-row" aria-current={current || undefined}
+                      disabled={Boolean(busy) || !p.known || (context.window_only && !p.controller_id)}
+                      onClick={() => current ? closeSidebar() : act("project", () => requestTarget("local", {
+                        project, controllerID: context.window_only ? p.controller_id : "",
+                      }))}>
+                      {current ? <Check size={16} /> : <Computer size={16} />}
+                      <span><strong>{p.name}</strong><small>{tr(state)}{p.locked && <LockKeyhole size={12} aria-label={tr("Cage 已锁定，请先登录")} />}</small></span>
+                    </button>
+                    {p.controller_id && <button disabled={Boolean(busy) || p.busy}
+                      onClick={() => { setError(""); setStop(project); }}>{tr("停止环境")}</button>}
+                  </div>;
+                })}
+              </section>}
               <div className="ssh-list-heading">
                 <span>{tr("已保存的主机")}</span>
                 <button
@@ -796,7 +849,7 @@ function Environment({ context, refresh, children }) {
                   </button>
                 </div>
               )}
-              {!context.client_only && (!local || localLost) && (
+              {!context.client_only && (!local || localLost || context.project_id) && (
                 <div className="ssh-local-action">
                   {localButton("进入本机工作台")}
                 </div>
@@ -878,7 +931,7 @@ function Environment({ context, refresh, children }) {
                   ? tr("重新连接本机工作台")
                   : remoteLost
                     ? tr("重新连接 SSH 主机")
-                    : defaultLocal ? tr("本机工作台连接未完成") : windowOnlyChooser ? tr("选择工作环境") : tr("连接 SSH 主机")}
+                    : defaultLocal ? tr("本机工作台连接未完成") : windowOnlyChooser || context.project_envs ? tr("选择工作环境") : tr("连接 SSH 主机")}
               </h1>
               <p>
                 {context.client_only
@@ -898,8 +951,9 @@ function Environment({ context, refresh, children }) {
               )}
               <div className="environment-actions">
                 {!context.client_only &&
-                  (!showHosts || localLost) &&
+                  !context.project_id && (!showHosts || localLost) &&
                   localButton(windowOnlyChooser ? "进入本机工作台" : "重新连接本机")}
+                {context.project_id && localLost && <button disabled={Boolean(busy)} onClick={() => act("local", reconnect)}>{tr("重新连接")}</button>}
                 {!showHosts && (
                   <button disabled={Boolean(busy)} onClick={openSidebar}>
                     <Server size={16} />
@@ -1074,7 +1128,7 @@ function Environment({ context, refresh, children }) {
       )}
       {stop && (
         <Modal
-          title={tr("停止本机环境？")}
+          title={stop.id ? tr("停止 {0}", stop.name) : tr("停止本机环境？")}
           onClose={busy ? undefined : () => setStop(null)}
           footer={
             <>
@@ -1086,6 +1140,15 @@ function Environment({ context, refresh, children }) {
                 disabled={Boolean(busy)}
                 onClick={() =>
                   act("stop", async () => {
+                    if (stop.id) {
+                      await api("/client/project-envs/" + stop.id + "/actions", {
+                        ...route(), action: "stop", controller_id: stop.controller_id, revision: stop.revision,
+                      });
+                      setStop(null);
+                      setCatalog(await api("/client/project-envs"));
+                      await refresh();
+                      return;
+                    }
                     await api("/client/local-stop", {
                       ...route(),
                       local_controller_id: stop.controller_id,
@@ -1095,14 +1158,14 @@ function Environment({ context, refresh, children }) {
                   })
                 }
               >
-                {tr("确认停止本机")}
+                {stop.id ? tr("停止环境") : tr("确认停止本机")}
               </button>
             </>
           }
         >
           <div className="ssh-dialog-body">
             <p>
-              {localSummary(stop)}
+              {stop.id ? tr("{0} 个活动终端", stop.live_terminals) : localSummary(stop)}
               {tr("。停止将结束本机终端任务并释放资源，未保存的内容可能丢失。云端任务继续运行。")}
             </p>
             {busy === "stop" && <p role="status">{tr("正在停止本机环境…")}</p>}

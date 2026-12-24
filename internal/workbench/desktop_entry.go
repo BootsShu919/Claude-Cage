@@ -74,9 +74,16 @@ func DesktopEntry(fullConfig string, opts DesktopOptions) (DesktopResult, error)
 // Inspect/stop the actual local workload before replacing the installed
 // executable. The gateway release is always scoped to client connections.
 func PrepareDesktopUpdate(fullConfig string, stop bool) (DesktopResult, error) {
+	if err := checkProjectUpdate(filepath.Dir(fullConfig)); err != nil {
+		return DesktopResult{}, err
+	}
 	result, err := workloadLauncher.PrepareUpdate(fullConfig, stop)
 	if err != nil || result.Status != "prepared" {
 		return result, err
 	}
-	return workloadLauncher.PrepareEntryUpdate(desktopclient.DesktopConfigPath(fullConfig))
+	result, err = workloadLauncher.PrepareEntryUpdate(desktopclient.DesktopConfigPath(fullConfig))
+	if err == nil && result.Status == "prepared" {
+		err = checkProjectUpdate(filepath.Dir(fullConfig))
+	}
+	return result, err
 }

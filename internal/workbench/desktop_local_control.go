@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
@@ -30,8 +31,6 @@ type desktopLocalReply struct {
 	LaunchID   string             `json:"launch_id,omitempty"`
 	SessionID  string             `json:"session_id,omitempty"`
 	JobID      string             `json:"job_id,omitempty"`
-	JobRunning bool               `json:"job_running,omitempty"`
-	JobFailed  bool               `json:"job_failed,omitempty"`
 }
 
 func localControllerID(token string) string {
@@ -41,9 +40,9 @@ func localControllerID(token string) string {
 func (s *Server) desktopLocalSnapshot() desktopLocalReply {
 	job := s.jobs.snapshot()
 	reply := desktopLocalReply{
-		DesktopLocalStatus: DesktopLocalStatus{Available: true, ServiceRunning: true},
+		DesktopLocalStatus: DesktopLocalStatus{Available: true, ServiceRunning: true, JobRunning: job.Running, JobFailed: job.Error != ""},
 		Identity:           s.identity, OwnerID: localControllerID(s.token), InstanceID: s.instanceID,
-		LaunchID: os.Getenv("CAGE_DESKTOP_START_ID"), SessionID: desktopclient.DesktopSessionID(), JobID: job.ID, JobRunning: job.Running, JobFailed: job.Error != "",
+		LaunchID: os.Getenv("CAGE_DESKTOP_START_ID"), SessionID: desktopclient.DesktopSessionID(), JobID: job.ID,
 	}
 	owners, err := controllerVMOwners(s.profile)
 	reply.Running = len(owners) != 0
@@ -62,7 +61,10 @@ func (s *Server) desktopLocalSnapshot() desktopLocalReply {
 	}
 	s.mu.Lock()
 	reply.Busy = s.closing || job.Running
+	reply.NetworkOpen = s.networkOpenLocked(time.Now())
 	s.mu.Unlock()
+	_, unlocked := s.account.access()
+	reply.Locked = !unlocked
 	if len(s.mobileCLI.activeAccounts()) != 0 || (s.remote != nil && s.remote.IsRemote()) {
 		reply.Busy = true
 	}
@@ -139,7 +141,7 @@ func (s *Server) desktopLocalControl(w http.ResponseWriter, r *http.Request) {
 			requestError(w, err)
 			return
 		}
-		jsonReply(w, desktopLocalReply{JobID: job.ID, JobRunning: true})
+		jsonReply(w, desktopLocalReply{JobID: job.ID, DesktopLocalStatus: DesktopLocalStatus{JobRunning: true}})
 	default:
 		http.NotFound(w, r)
 	}

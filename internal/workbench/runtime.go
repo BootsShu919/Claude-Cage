@@ -314,6 +314,13 @@ func (s *Server) runEnvironmentMonitorTick(skipped, healthFailures *int) {
 
 func (s *Server) runCage(args ...string) error {
 	boot := len(args) > 0 && args[0] == "vm-start"
+	if (boot || len(args) == 1 && args[0] == "setup") && storagepath.Managed(s.profile) {
+		lease, err := projectStartup(s.profile, !boot)
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
+	}
 	if boot {
 		if err := s.requireCurrentLinuxTransferMount(); err != nil {
 			return err

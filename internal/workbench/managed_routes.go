@@ -11,7 +11,7 @@ import (
 // serveLocal. New capabilities stay closed until reviewed for managed use.
 func managedRoutes(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, desktopclient.HostViewPrefix) || strings.HasPrefix(r.URL.Path, "/api/") && !managedAPI(r.URL.Path) {
+		if strings.HasPrefix(r.URL.Path, desktopclient.HostViewPrefix) || strings.HasPrefix(r.URL.Path, "/api/") && !managedAPI(r.Method, r.URL.Path) {
 			http.Error(w, "隔离项目不支持此入口", http.StatusForbidden)
 			return
 		}
@@ -19,8 +19,12 @@ func managedRoutes(next http.Handler) http.Handler {
 	})
 }
 
-func managedAPI(path string) bool {
+func managedAPI(method, path string) bool {
 	switch path {
+	case "/api/environment/guest-systems":
+		return method == http.MethodGet
+	case "/api/environment/initialization":
+		return method == http.MethodGet || method == http.MethodPost
 	case "/api/launch", "/api/session", "/api/remote/manifest", "/api/handoff",
 		"/api/status", "/api/account", "/api/settings", "/api/start", "/api/stop",
 		"/api/appearance", "/api/host/interfaces", "/api/host/debian-mirrors",

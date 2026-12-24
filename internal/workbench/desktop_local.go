@@ -21,6 +21,8 @@ import (
 
 type desktopLocal struct {
 	config, profile, executable string
+	managed                     bool
+	probe                       sync.Mutex
 	adoptIdleStandalone         bool
 	mu                          sync.Mutex
 	ownedLaunch                 string
@@ -109,6 +111,12 @@ func (d *desktopLocal) offlineStatus(ctx context.Context, available bool) Deskto
 }
 
 func (d *desktopLocal) Status(ctx context.Context) (DesktopLocalStatus, error) {
+	// The OS probe itself briefly holds control.lock. Concurrent catalog
+	// refreshes must not mistake a probe for an unresponsive controller.
+	if d.managed {
+		d.probe.Lock()
+		defer d.probe.Unlock()
+	}
 	available := d.available()
 	free, lockErr := desktopclient.ControllerLockStatus(d.profile)
 	if free || lockErr != nil {
@@ -128,6 +136,12 @@ func (d *desktopLocal) Status(ctx context.Context) (DesktopLocalStatus, error) {
 			return d.offlineStatus(ctx, available), nil
 		}
 		return DesktopLocalStatus{Available: available, ServiceRunning: true, Message: "无法确认已有本机后台的状态或版本"}, nil
+	}
+	if d.managed {
+		want, e := desktopclient.CurrentController()
+		if e != nil || !want.Matches(view.Identity) {
+			return DesktopLocalStatus{Available: available, ServiceRunning: true}, nil
+		}
 	}
 	view.Available = available
 	return view.DesktopLocalStatus, nil
@@ -161,6 +175,14 @@ func (d *desktopLocal) Connect(ctx context.Context) (_ *remotehost.Session, retu
 	st, err := d.Status(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if d.managed {
+		if !st.Known {
+			return nil, errors.New("项目后台状态待恢复，请核实控制器、虚拟机和代理状态")
+		}
+		if st.ServiceRunning {
+			return d.Attach(ctx, st.ControllerID)
+		}
 	}
 	if !st.Available {
 		return nil, errors.New("此安装缺少本机运行组件")
@@ -454,6 +476,13 @@ func (d *desktopLocal) localSession(life, bootstrap context.Context, c *desktopc
 	status, err := c.CallContext(bootstrap, "POST", "/api/launch", map[string]string{"token": c.Record.Token}, &launch)
 	if err != nil || status != http.StatusOK || launch.Controller != view.Identity {
 		return nil, errors.New("本机后台身份已变化，请重新选择")
+	}
+	if d.managed {
+		want, e := desktopclient.CurrentController()
+		if e != nil || !want.Matches(view.Identity) || !view.Known || !desktopclient.SameControllerConfig(launch.ConfigPath, d.config) || launch.DesktopGateway || launch.ClientOnly {
+			return nil, errors.New("隔离项目控制器身份不符")
+		}
+		life = context.WithValue(life, sessionOwnerKey{}, sessionOwner{view.Identity.PID, view.OwnerID})
 	}
 	u, err := url.Parse(launch.URL)
 	if err != nil || u.Scheme+"://"+u.Host != c.Origin || u.User != nil || u.Fragment == "" {

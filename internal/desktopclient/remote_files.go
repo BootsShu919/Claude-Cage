@@ -78,6 +78,9 @@ func (target NativeFiles) bind(c *Controller) (ClientContext, error) {
 	if err != nil || status != http.StatusOK {
 		return current, errors.New("无法核对当前文件传递连接")
 	}
+	if current.ProjectID != "" {
+		return current, errors.New("隔离项目不允许本机文件桥接")
+	}
 	if target.clientOnly && (!current.ClientOnly || current.Mode != "remote") {
 		return current, errors.New("当前轻量客户端没有选中的远程主机")
 	}

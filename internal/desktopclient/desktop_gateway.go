@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
@@ -25,6 +26,10 @@ type DesktopLocalController interface {
 }
 
 type DesktopLocalStatus struct {
+	Locked         bool   `json:"locked,omitempty"`
+	NetworkOpen    bool   `json:"network_open,omitempty"`
+	JobRunning     bool   `json:"job_running,omitempty"`
+	JobFailed      bool   `json:"job_failed,omitempty"`
 	Available      bool   `json:"available"`
 	Known          bool   `json:"known"`
 	ServiceRunning bool   `json:"service_running"`
@@ -44,14 +49,18 @@ var (
 // One target per connection generation. An SSH candidate has its own manager,
 // so opening a second host never closes or reroutes the current workbench.
 type DesktopTarget struct {
-	Id, Mode  string
-	Remote    *remotehost.Manager
-	Ctx       context.Context
-	Cancel    context.CancelFunc
-	mu        sync.Mutex
-	Session   *remotehost.Session
-	localErr  error
-	localDone chan struct{}
+	gone                   atomic.Bool
+	Local                  DesktopLocalController
+	ProjectID, ProjectName string
+	Revision               uint64
+	Id, Mode               string
+	Remote                 *remotehost.Manager
+	Ctx                    context.Context
+	Cancel                 context.CancelFunc
+	mu                     sync.Mutex
+	Session                *remotehost.Session
+	localErr               error
+	localDone              chan struct{}
 }
 
 func (t *DesktopTarget) state() remotehost.ConnectionState {
@@ -64,7 +73,7 @@ func (t *DesktopTarget) state() remotehost.ConnectionState {
 	switch {
 	case t.localErr != nil:
 		state.State, state.Phase, state.ErrorCode, state.Message = "failed", "", "local_unavailable", t.localErr.Error()
-	case t.Session != nil && t.Session.Context.Err() == nil:
+	case t.Session != nil && t.Session.Context.Err() == nil && !t.sessionGone():
 		manifest := t.Session.Manifest
 		state.State, state.Phase, state.Message = "connected", "", "已连接本机环境"
 		state.InstanceID, state.Manifest = manifest.InstanceID, &manifest
@@ -110,10 +119,12 @@ func (t *DesktopTarget) candidate() *DesktopCandidate {
 	if t == nil {
 		return nil
 	}
-	return &DesktopCandidate{ID: t.Id, Mode: t.Mode, Connection: t.state()}
+	return &DesktopCandidate{ID: t.Id, Mode: t.Mode, ProjectID: t.ProjectID, Revision: t.Revision, Connection: t.state()}
 }
 
 type DesktopGateway struct {
+	Projects ProjectDirectory
+	folder   projectFolder
 	// A slow stop can serialize selection changes, but status and requests for
 	// the current workbench must remain available while it finishes.
 	change          sync.Mutex
@@ -138,7 +149,7 @@ func NewDesktopGateway(profile string, local DesktopLocalController) *Gateway {
 func (d *DesktopGateway) Context() ClientContext {
 	d.Mu.RLock()
 	generation, active, pending := d.Generation, d.Active, d.Pending
-	d.Mu.RUnlock()
+	defer d.Mu.RUnlock()
 	c := ClientContext{DesktopGateway: true, WindowOnly: d.windowOnly, Mode: "none", ConnectionID: generation, ClientPlatform: runtime.GOOS, State: remotehost.ConnectionState{State: "disconnected"}, Candidate: pending.candidate()}
 	if active == nil {
 		return c
@@ -147,6 +158,9 @@ func (d *DesktopGateway) Context() ClientContext {
 	c.HostID, c.InstanceID = c.State.HostID, c.State.InstanceID
 	if active.Mode == "local" {
 		c.Name, c.ServerPlatform = "本机环境", runtime.GOOS
+		if active.ProjectID != "" {
+			c.ProjectID, c.Name, c.Revision = active.ProjectID, active.ProjectName, active.Revision
+		}
 	} else {
 		c.ServerPlatform = "linux"
 		if p, err := d.store.Get(c.HostID); err == nil {
@@ -164,6 +178,9 @@ func (d *DesktopGateway) Context() ClientContext {
 }
 
 type SwitchRequest struct {
+	untrusted         bool
+	ProjectID         string `json:"project_id,omitempty"`
+	Revision          uint64 `json:"revision,omitempty"`
 	MacConfirmation   string `json:"mac_confirmation,omitempty"`
 	ConnectionID      string `json:"connection_id"`
 	CandidateID       string `json:"candidate_id,omitempty"`
@@ -191,6 +208,12 @@ func (d *DesktopGateway) Prepare(in SwitchRequest) (*DesktopCandidate, error) {
 	if err := d.checkGeneration(in.ConnectionID); err != nil {
 		return nil, err
 	}
+	if err := d.checkAccess(in); err != nil {
+		return nil, err
+	}
+	if in.Mode != "local" && in.ProjectID != "" || in.ProjectID == "" && in.Revision != 0 {
+		return nil, ErrViewChanged
+	}
 	if d.Pending != nil {
 		return nil, errors.New("请先取消当前候选连接")
 	}
@@ -208,12 +231,25 @@ func (d *DesktopGateway) Prepare(in SwitchRequest) (*DesktopCandidate, error) {
 		}
 		t.Id = st.ConnectionID
 	case "local":
-		if d.Active != nil && d.Active.Mode == "local" && d.Active.state().State == "connected" {
+		t.Local = d.local
+		if in.ProjectID != "" {
+			if d.windowOnly && in.LocalControllerID == "" {
+				t.Close()
+				return nil, ErrViewChanged
+			}
+			item, local, err := d.resolveProject(in.ProjectID, in.Revision)
+			if err != nil {
+				t.Close()
+				return nil, err
+			}
+			t.ProjectID, t.ProjectName, t.Revision, t.Local = item.ID, item.Name, in.Revision, local
+		}
+		if d.Active != nil && d.Active.Mode == "local" && d.Active.ProjectID == t.ProjectID && d.Active.state().State == "connected" && d.Active.live(ctx) {
 			t.Close()
 			return nil, errors.New("已连接当前本机工作台")
 		}
 		t.Id = RandomToken()
-		if d.local == nil {
+		if t.Local == nil {
 			t.Close()
 			return nil, errors.New("本机运行组件不可用")
 		}
@@ -223,9 +259,9 @@ func (d *DesktopGateway) Prepare(in SwitchRequest) (*DesktopCandidate, error) {
 			var session *remotehost.Session
 			var err error
 			if in.LocalControllerID != "" {
-				session, err = d.local.Attach(ctx, in.LocalControllerID)
+				session, err = t.Local.Attach(ctx, in.LocalControllerID)
 			} else {
-				session, err = d.local.Connect(ctx)
+				session, err = t.Local.Connect(ctx)
 			}
 			t.mu.Lock()
 			t.Session, t.localErr = session, err
@@ -243,6 +279,9 @@ func (d *DesktopGateway) Prepare(in SwitchRequest) (*DesktopCandidate, error) {
 
 func (d *DesktopGateway) matchesCandidate(in SwitchRequest) (*DesktopTarget, error) {
 	if err := d.checkGeneration(in.ConnectionID); err != nil {
+		return nil, err
+	}
+	if err := d.checkAccess(in); err != nil {
 		return nil, err
 	}
 	if d.Pending == nil || in.CandidateID == "" || in.CandidateID != d.Pending.Id {
@@ -272,7 +311,7 @@ func (d *DesktopGateway) discard(t *DesktopTarget) {
 	if t == nil || t.Mode != "local" || t.Session == nil {
 		return
 	}
-	if owner, ok := d.local.(interface {
+	if owner, ok := t.Local.(interface {
 		ReleaseUnused(context.Context, *remotehost.Session) error
 	}); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -302,6 +341,12 @@ func (d *DesktopGateway) stopLocalCard(ctx context.Context, in SwitchRequest) er
 	defer d.change.Unlock()
 	if err := d.checkGeneration(in.ConnectionID); err != nil {
 		return err
+	}
+	if err := d.checkAccess(in); err != nil {
+		return err
+	}
+	if in.ProjectID != "" || d.Active != nil && d.Active.ProjectID != "" {
+		return ErrViewChanged
 	}
 	selected := d.Active != nil && d.Active.Mode == "local"
 	if selected {
@@ -340,6 +385,12 @@ func suspendLocalView(ctx context.Context, t *DesktopTarget) error {
 }
 
 func (d *DesktopGateway) LeaveLocal(ctx context.Context, in SwitchRequest, old *DesktopTarget) error {
+	if old != nil && old.ProjectID != "" {
+		if in.LocalAction == "stop" {
+			return ErrViewChanged
+		}
+		return old.suspend(ctx)
+	}
 	switch in.LocalAction {
 	case "stop":
 		return d.stopLocal(ctx, in.LocalControllerID)
@@ -379,23 +430,42 @@ func (d *DesktopGateway) Commit(ctx context.Context, in SwitchRequest) error {
 	if err != nil {
 		return err
 	}
-	if _, err = t.acquire(); err != nil {
+	if !d.ready(ctx, t) {
 		return errors.New("候选工作台尚未连接，当前工作台已保留")
 	}
 	old := d.Active
+	// A gateway that crashed cannot have suspended its last view. Never
+	// adopt the unlocked account of a surviving project controller.
+	if t.ProjectID != "" {
+		st, err := t.Local.Status(ctx)
+		if err != nil || !st.Known || !st.ServiceRunning {
+			return errProjectChanged
+		}
+		if !st.Locked {
+			if err = suspendLocalView(ctx, t); err != nil {
+				return err
+			}
+		}
+	}
 	if old != nil && old.Mode == "local" {
 		resume := d.freezeView()
 		defer resume()
+	}
+	if t.Mode == "local" && old != nil && old.Mode == "local" && (old.ProjectID != "" || t.ProjectID != "") {
+		if err = old.suspend(ctx); err != nil {
+			return err
+		}
 	}
 	if t.Mode == "remote" {
 		if err = d.LeaveLocal(ctx, in, old); err != nil {
 			return err
 		}
 	}
-	if _, err = t.acquire(); err != nil {
+	if !d.ready(ctx, t) {
 		return errors.New("候选工作台连接已中断，请重新连接")
 	}
 	d.Mu.Lock()
+	d.folder = projectFolder{}
 	d.Generation, d.Active, d.Pending = t.Id, t, nil
 	d.Mu.Unlock()
 	old.Close()
@@ -422,10 +492,13 @@ func (d *DesktopGateway) Disconnect(ctx context.Context, in SwitchRequest) error
 	if err := d.checkGeneration(in.ConnectionID); err != nil {
 		return err
 	}
+	if err := d.checkAccess(in); err != nil {
+		return err
+	}
 	resume := d.freezeView()
 	defer resume()
 	if t := d.Active; t != nil && t.Mode == "local" && t.state().State == "connected" {
-		if err := suspendLocalView(ctx, t); err != nil {
+		if err := t.suspend(ctx); err != nil {
 			return err
 		}
 	}
@@ -438,17 +511,28 @@ func (d *DesktopGateway) Disconnect(ctx context.Context, in SwitchRequest) error
 func (d *DesktopGateway) clearSelection() {
 	d.Mu.Lock()
 	old, pending := d.Active, d.Pending
+	d.folder = projectFolder{}
 	d.Active, d.Pending, d.Generation = nil, nil, RandomToken()
 	d.Mu.Unlock()
-	d.discard(old)
+	if old != nil && old.ProjectID != "" {
+		old.Close()
+	} else {
+		d.discard(old)
+	}
 	d.discard(pending)
 }
 
 func (d *DesktopGateway) acquire(id string) (*remotehost.Session, bool, error) {
+	return d.acquireView(id, true)
+}
+func (d *DesktopGateway) acquireView(id string, trusted bool) (*remotehost.Session, bool, error) {
 	d.Mu.RLock()
 	defer d.Mu.RUnlock()
 	if d.closed || d.Active == nil {
 		return nil, false, ErrViewChanged
+	}
+	if !trusted && d.Active.ProjectID != "" {
+		return nil, false, errProjectAccess
 	}
 	if d.departing || id == "" || id != d.Generation {
 		return nil, d.Active.Mode == "remote", ErrViewChanged
@@ -466,7 +550,7 @@ func (d *DesktopGateway) Close() {
 	d.Mu.Lock()
 	d.closed = true
 	d.Mu.Unlock()
-	localActive := d.Active != nil && d.Active.Mode == "local"
+	localActive := d.Active != nil && d.Active.Mode == "local" && d.Active.ProjectID == ""
 	if t := d.Active; t != nil && t.Mode == "local" && t.state().State == "connected" {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = suspendLocalView(ctx, t)
@@ -485,9 +569,17 @@ func (d *DesktopGateway) Close() {
 	}
 }
 
-func (d *DesktopGateway) handle(path string, w http.ResponseWriter, r *http.Request) bool {
+func (d *DesktopGateway) handle(path string, w http.ResponseWriter, r *http.Request, trusted bool) bool {
+	if path == "project-envs" || strings.HasPrefix(path, "project-envs/") {
+		if !trusted || d.Projects == nil {
+			http.Error(w, "仅限本机可信窗口", 403)
+			return true
+		}
+		d.projectRequest(path, w, r)
+		return true
+	}
 	if path == "trusted-login" {
-		d.trustedLogin(w, r)
+		d.trustedLogin(w, r, trusted)
 		return true
 	}
 	if path == "local-status" && r.Method == http.MethodGet {
@@ -515,7 +607,7 @@ func (d *DesktopGateway) handle(path string, w http.ResponseWriter, r *http.Requ
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return true
 	}
-	var in SwitchRequest
+	in := SwitchRequest{untrusted: !trusted}
 	if !ReadJSON(w, r, &in) {
 		return true
 	}
@@ -541,6 +633,9 @@ func (d *DesktopGateway) handle(path string, w http.ResponseWriter, r *http.Requ
 	}
 	if err != nil {
 		code := http.StatusConflict
+		if errors.Is(err, errProjectAccess) {
+			code = 403
+		}
 		if errors.Is(err, ErrDesktopLocalLocked) {
 			code = http.StatusLocked
 		}

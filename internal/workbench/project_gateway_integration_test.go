@@ -1,0 +1,345 @@
+package workbench
+
+import (
+	"context"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	dc "github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/projectenv"
+)
+
+// Opt-in. Exercise serve-desktop -> log-relay -> serve from one build.
+// Never start a VM or read an installed desktop profile.
+func TestProjectGatewayExecutable(t *testing.T) {
+	exe := os.Getenv("CAGE_P2_TEST_EXE")
+	if exe == "" {
+		t.Skip("set CAGE_P2_TEST_EXE to a freshly built full executable")
+	}
+	if !filepath.IsAbs(exe) {
+		t.Fatal("need absolute executable")
+	}
+	parent := os.TempDir()
+	if runtime.GOOS == "windows" {
+		var err error
+		parent, err = os.UserHomeDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		parent = "/tmp"
+	}
+	home, err := os.MkdirTemp(parent, "gw-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(home); err != nil {
+			t.Error(err)
+		}
+	})
+	root := filepath.Join(home, "g")
+	config := filepath.Join(root, "config.json")
+	for k, v := range map[string]string{"HOME": home, "USERPROFILE": home, "CAGE_DESKTOP_OWNER_PID": "", "CAGE_DESKTOP_START_ID": "", host.ConfigEnv: config} {
+		t.Setenv(k, v)
+	}
+	if err = host.EnsurePrivateDir(root); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	pool := projectenv.Pool{Root: root}
+	create := func(name string, rev uint64) string {
+		work := filepath.Join(home, name)
+		if err := os.Mkdir(work, 0700); err != nil {
+			t.Fatal(err)
+		}
+		item, err := pool.Create(ctx, projectenv.CreateRequest{Name: name, Workspace: work, RequestID: randomToken()[:32], Revision: rev})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir, err := pool.Resolve(item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
+			defer stop()
+			local := NewDesktopLocalController(filepath.Join(dir, "config.json"), exe)
+			st, e := local.Status(cleanup)
+			if e == nil && st.ServiceRunning && st.Known && !st.Running && !st.Busy {
+				e = local.Release(cleanup, st, false)
+			}
+			if e != nil || !dc.ControllerLockFree(dir) {
+				t.Errorf("cleanup %s: %v", name, e)
+			}
+		})
+		return item.ID
+	}
+	a, b := create("A", 0), create("B", 1)
+	entry := filepath.Dir(dc.DesktopConfigPath(config))
+	if err = host.EnsurePrivateDir(entry); err != nil {
+		t.Fatal(err)
+	}
+	var cmd *exec.Cmd
+	var c *dc.Controller
+	startEntry := func() {
+		t.Helper()
+		cmd = exec.CommandContext(ctx, exe, "serve-desktop")
+		host.HideCommandWindow(cmd)
+		cmd.Dir = entry
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 100; i++ {
+			c, err = dc.ConnectController(entry)
+			if err == nil {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Record.PID != cmd.Process.Pid || !c.Launch.DesktopGateway {
+			t.Fatal("unexpected gateway")
+		}
+	}
+	defer func() {
+		if c != nil && cmd.Process != nil && c.Record.PID == cmd.Process.Pid {
+			if err := c.ReleaseEntry(); err != nil {
+				t.Error(err)
+			}
+			c.Close()
+		}
+		cancel()
+		if cmd.Process != nil {
+			_ = cmd.Wait()
+		}
+	}()
+	startEntry()
+	call := func(path string, in, out any, code int) {
+		t.Helper()
+		method := "GET"
+		if in != nil {
+			method = "POST"
+		}
+		got, reason, e := c.CallReason(ctx, method, "/api/"+path, in, out)
+		if got != code || e != nil {
+			t.Fatalf("%s: got %d want %d (%s) %v", path, got, code, reason, e)
+		}
+	}
+	u, err := url.Parse(c.Launch.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call("session", map[string]string{"token": u.Fragment}, nil, 200)
+	call("client/project-envs", nil, nil, 403)
+	login := func() {
+		t.Helper()
+		var launch dc.LaunchResponse
+		call("launch", map[string]any{"token": c.Record.Token, "trusted_view": true}, &launch, 200)
+		u, err := url.Parse(launch.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		call("session", map[string]string{"token": u.Fragment}, nil, 200)
+	}
+	login()
+	list := func() dc.ProjectList {
+		var l dc.ProjectList
+		call("client/project-envs", nil, &l, 200)
+		if len(l.Projects) != 2 {
+			t.Fatal("missing projects")
+		}
+		return l
+	}
+	first := list()
+	if first.Projects[0].ServiceRunning || first.Projects[1].ServiceRunning {
+		t.Fatal("list launched children")
+	}
+	selectProject := func(id string, discard bool) dc.ClientContext {
+		t.Helper()
+		l := list()
+		call("client/candidate", dc.SwitchRequest{ConnectionID: l.ConnectionID, Mode: "local", ProjectID: id, Revision: l.Revision}, nil, 202)
+		var state dc.ClientContext
+		for {
+			state = dc.ClientContext{}
+			call("client/context", nil, &state, 200)
+			if state.Candidate == nil || state.Candidate.ProjectID != id {
+				t.Fatal("lost candidate")
+			}
+			st := state.Candidate.Connection
+			if st.State == "connected" {
+				break
+			}
+			if st.State != "connecting" {
+				t.Fatal(st.Message)
+			}
+			time.Sleep(80 * time.Millisecond)
+		}
+		action := "commit"
+		if discard {
+			action = "cancel"
+		}
+		next := dc.ClientContext{}
+		call("client/"+action, dc.SwitchRequest{ConnectionID: l.ConnectionID, CandidateID: state.Candidate.ID}, &next, 200)
+		if !discard && (next.ProjectID != id || next.ConnectionID == l.ConnectionID) {
+			t.Fatal("commit identity")
+		}
+		c.ConnectionID = next.ConnectionID
+		return next
+	}
+	createAccount := func(name string) {
+		pwd := randomToken()
+		var v accountView
+		call("account/create", map[string]string{"username": name, "password": pwd, "confirm_password": pwd}, &v, 200)
+		if v.Username != name || !v.Unlocked {
+			t.Fatal("wrong local account")
+		}
+	}
+	old := selectProject(a, false)
+	createAccount("Test-A")
+	call("environment/initialization", nil, nil, 200)
+	call("environment/initialization", map[string]string{"action": "begin"}, nil, 200)
+	call("environment/guest-systems", nil, nil, 200)
+	if code, e := c.CallContext(ctx, "DELETE", "/api/environment/guest-systems", nil, nil); e != nil || code != 403 {
+		t.Fatal("guest deletion accepted", code, e)
+	}
+	if selectProject(b, true).ConnectionID != old.ConnectionID || list().Projects[1].ServiceRunning {
+		t.Fatal("cancel changed A or leaked B")
+	}
+	other := selectProject(b, false)
+	createAccount("Test-B")
+	var view struct {
+		Workspace string `json:"workspace"`
+	}
+	call("status", nil, &view, 200)
+	if view.Workspace != filepath.Join(home, "B") {
+		t.Fatal("wrong B workspace")
+	}
+	if checkProjectUpdate(root) == nil {
+		t.Fatal("update with active controllers")
+	}
+	// Fail only this test's direct child. The gateway cannot suspend B
+	// during a crash. A new gateway must reattach with B locked.
+	before := list()
+	c.Close()
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	c = nil
+	startEntry()
+	login()
+	after := list()
+	if after.Active != "" || after.ConnectionID == before.ConnectionID || after.Projects[1].ControllerID != before.Projects[1].ControllerID || after.Projects[0].ControllerID != before.Projects[0].ControllerID {
+		t.Fatal("gateway restart lost or replaced a controller")
+	}
+	recovered := selectProject(b, false)
+	if recovered.ConnectionID == other.ConnectionID || recovered.InstanceID != other.InstanceID || !list().Projects[1].Locked {
+		t.Fatal("gateway adopted stale B access")
+	}
+	other = recovered
+	if selectProject(a, true).ConnectionID != other.ConnectionID || !list().Projects[0].ServiceRunning {
+		t.Fatal("cancel stopped existing A")
+	}
+	if other.InstanceID == old.InstanceID {
+		t.Fatal("instance collision")
+	}
+	c.ConnectionID = old.ConnectionID
+	call("account", nil, nil, 409)
+	again := selectProject(a, false)
+	if again.ConnectionID == old.ConnectionID || again.InstanceID != old.InstanceID {
+		t.Fatal("reattach changed A")
+	}
+	var v accountView
+	call("account", nil, &v, 200)
+	if v.Unlocked || v.Username != "Test-A" {
+		t.Fatal("suspend failed or account crossed projects")
+	}
+	l := list()
+	if !l.Projects[1].Locked || !l.Projects[0].ServiceRunning {
+		t.Fatal("wrong background state")
+	}
+	stop := func(id, snapshot string, code int) {
+		call("client/project-envs/"+id+"/actions", map[string]any{"action": "stop", "connection_id": again.ConnectionID, "revision": l.Revision, "controller_id": snapshot}, nil, code)
+	}
+	stop(b, l.Projects[0].ControllerID, 409)
+	stop(b, l.Projects[1].ControllerID, 200)
+	l = list()
+	if l.Projects[1].ServiceRunning || !l.Projects[0].ServiceRunning || l.Active != a {
+		t.Fatal("stop crossed project")
+	}
+	// Lose the selected process externally without giving the gateway
+	// a disconnect event. Relaunch must reuse only A's private root.
+	dir, err := pool.Resolve(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := NewDesktopLocalController(filepath.Join(dir, "config.json"), exe)
+	if err := local.Release(ctx, l.Projects[0].DesktopLocalStatus, false); err != nil {
+		t.Fatal(err)
+	}
+	var lost dc.ClientContext
+	call("client/context", nil, &lost, 200)
+	if lost.State.State != "failed" || lost.ProjectID != a {
+		t.Fatal("missing lost-controller state")
+	}
+	previous := again
+	again = selectProject(a, false)
+	if again.ConnectionID == previous.ConnectionID || again.InstanceID != previous.InstanceID {
+		t.Fatal("lost controller recovery")
+	}
+	stop(a, l.Projects[0].ControllerID, 409)
+	l = list()
+	stop(a, l.Projects[0].ControllerID, 200)
+	last := list()
+	if last.Active != "" {
+		t.Fatal("stale active project")
+	}
+	if err = checkProjectUpdate(root); err != nil {
+		t.Fatal(err)
+	}
+	dir = filepath.Join(home, "C")
+	if err = os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	grant := map[string]any{"workspace": dir, "connection_id": last.ConnectionID, "revision": last.Revision}
+	call("client/project-envs", grant, nil, 400)
+	call("client/project-envs/grant", grant, nil, 403)
+	grant["token"] = c.Record.Token
+	var ref struct {
+		Ref string `json:"folder_ref"`
+	}
+	call("client/project-envs/grant", grant, &ref, 200)
+	input := map[string]any{"name": "C", "folder_ref": ref.Ref, "request_id": randomToken()[:32], "connection_id": last.ConnectionID, "revision": last.Revision}
+	var result struct {
+		ID string `json:"id"`
+	}
+	call("client/project-envs", input, &result, 200)
+	id := result.ID
+	call("client/project-envs", input, &result, 200)
+	if result.ID != id || id == "" {
+		t.Fatal("grant lost idempotency")
+	}
+	input["request_id"] = randomToken()[:32]
+	call("client/project-envs", input, nil, 409)
+	for i, action := range []string{"rename", "archive", "restore"} {
+		rev := last.Revision + 1 + uint64(i)
+		body := map[string]any{"action": action, "name": "New C", "revision": rev, "connection_id": last.ConnectionID}
+		call("client/project-envs/"+id+"/actions", body, nil, 200)
+		call("client/project-envs/"+id+"/actions", body, nil, 409)
+		if action == "archive" {
+			call("client/candidate", dc.SwitchRequest{Mode: "local", ProjectID: id, Revision: rev + 1, ConnectionID: last.ConnectionID}, nil, 409)
+		}
+	}
+}

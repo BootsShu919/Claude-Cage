@@ -11,7 +11,16 @@ import (
 // that do not appear in projects.json. OS locks disappear on process exit.
 func Lease(profile string, exclusive bool) (*os.File, error) {
 	root := PoolRoot(profile)
-	path := filepath.Join(root, "project-claims.lock")
+	return poolLease(filepath.Join(root, "project-claims.lock"), exclusive)
+}
+
+// Startup pressure is independent of directory grants. Never hold the claims
+// lease across installation or VM launch.
+func StartupLease(profile string) (*os.File, error) {
+	return poolLease(filepath.Join(PoolRoot(profile), "project-start.lock"), true)
+}
+
+func poolLease(path string, exclusive bool) (*os.File, error) {
 	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
 		return nil, ErrProjectRecovery
 	}

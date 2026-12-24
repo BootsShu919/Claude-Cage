@@ -35,6 +35,8 @@ export function runtimeSocketURL(path, context = current) {
 }
 
 export function clientStorageKey(key, context = current) {
+  if (context.mode === "local" && context.project_id)
+    return `${key}:project:${context.project_id}:${context.instance_id || "disconnected"}`;
   return context.mode === "remote"
     ? `${key}:remote:${context.instance_id || context.host_id || "disconnected"}`
     : key;

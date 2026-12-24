@@ -40,6 +40,19 @@ func openControlLockFile(path string, flags int) (*os.File, error) {
 
 // The service itself holds control.lock for its lifetime. Launchers hold
 // this separate lock only until the service publishes its private endpoint.
+func ControllerLaunchPending(profile string) bool {
+	f, err := openControlLockFile(filepath.Join(profile, "control-start.lock"), os.O_RDWR)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err = LockController(f); err != nil {
+		return ControllerLockContended(err)
+	}
+	UnlockController(f)
+	return false
+}
+
 func acquireControllerLaunch(ctx context.Context, profile string) (*os.File, error) {
 	if err := host.EnsurePrivateDir(profile); err != nil {
 		return nil, err

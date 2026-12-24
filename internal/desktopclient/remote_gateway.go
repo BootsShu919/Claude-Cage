@@ -113,6 +113,10 @@ func (s *Endpoint) ClientRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/client/")
+	if path == "project-envs/grant" {
+		s.projectFolder(w, r)
+		return
+	}
 	if path == "ssh-config" {
 		s.clientSSHConfig(w, r)
 		return
@@ -133,14 +137,24 @@ func (s *Endpoint) ClientRequest(w http.ResponseWriter, r *http.Request) {
 		defer g.DrainClosedClientShares()
 		defer g.drainClosedRemotePluginServices()
 	}
-	if g.Desktop != nil && g.Desktop.handle(path, w, r) {
+	if g.Desktop != nil && g.Desktop.handle(path, w, r, s.HasTrustedView(r)) {
 		return
 	}
 	switch {
-	case r.Method == "GET" && path == "context":
-		JSONReply(w, g.Context())
-	case r.Method == "GET" && path == "connection":
-		JSONReply(w, g.Context().State)
+	case r.Method == "GET" && (path == "context" || path == "connection"):
+		view := g.Context()
+		if g.Desktop != nil && s.HasTrustedView(r) {
+			view.ProjectEnvs = g.Desktop.Projects != nil && g.Desktop.Projects.Registered()
+		}
+		if (view.ProjectID != "" || view.Candidate != nil && view.Candidate.ProjectID != "") && !s.HasTrustedView(r) {
+			http.Error(w, errProjectAccess.Error(), 403)
+			return
+		}
+		if path == "connection" {
+			JSONReply(w, view.State)
+		} else {
+			JSONReply(w, view)
+		}
 	case r.Method == "GET" && path == "hosts":
 		hosts, err := g.Store.List()
 		if err != nil {
@@ -271,7 +285,7 @@ func (s *Endpoint) RouteRemote(w http.ResponseWriter, r *http.Request) bool {
 	remote := true
 	var err error
 	if desktop := s.Remote.Desktop; desktop != nil {
-		session, remote, err = desktop.acquire(RequestConnection(r))
+		session, remote, err = desktop.acquireView(RequestConnection(r), s.HasTrustedView(r))
 	} else if !s.Remote.IsRemote() {
 		if s.ClientOnly && r.URL.Path != "/api/diagnostics/events" {
 			http.Error(w, "请先连接远程主机", 409)

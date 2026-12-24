@@ -83,3 +83,9 @@
   .client-toolbar, .local-background { padding:6px 10px; }
   .local-background span { display:block; margin:0; }
 }
+
+.project-env-row { display: flex; align-items: center; gap: 6px; }
+.project-env-row .ssh-host-row { flex: 1; min-width: 0; }
+.project-env-row .ssh-host-row span { min-width: 0; text-align: start; }
+.project-env-row strong, .project-env-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-env-row small { color: var(--muted); margin-top: 3px; }

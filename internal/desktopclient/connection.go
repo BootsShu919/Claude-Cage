@@ -9,6 +9,9 @@ import (
 const ConnectionHeader = "X-Cage-Connection"
 
 type ClientContext struct {
+	ProjectEnvs     bool                       `json:"project_envs,omitempty"`
+	ProjectID       string                     `json:"project_id,omitempty"`
+	Revision        uint64                     `json:"revision,omitempty"`
 	DesktopGateway  bool                       `json:"desktop_gateway,omitempty"`
 	WindowOnly      bool                       `json:"window_only,omitempty"`
 	Candidate       *DesktopCandidate          `json:"candidate,omitempty"`
@@ -25,6 +28,8 @@ type ClientContext struct {
 }
 
 type DesktopCandidate struct {
+	ProjectID  string                     `json:"project_id,omitempty"`
+	Revision   uint64                     `json:"revision,omitempty"`
 	ID         string                     `json:"id"`
 	Mode       string                     `json:"mode"`
 	Connection remotehost.ConnectionState `json:"connection"`

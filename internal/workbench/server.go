@@ -229,6 +229,9 @@ func serve(l *desktopclient.Listener, fullConfigPath string) (returned error) {
 		}
 		s.clientState.TrackInitialWindow()
 		s.remote = desktopclient.NewDesktopGateway(profile, NewDesktopLocalController(fullConfigPath, exe))
+		if root := filepath.Dir(fullConfigPath); storagepath.PoolRoot(root) == root {
+			s.remote.Desktop.Projects = newProjectDirectory(root, exe)
+		}
 	} else {
 		s.remote = desktopclient.NewGateway(profile)
 	}

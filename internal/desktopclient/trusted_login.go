@@ -34,7 +34,7 @@ type TrustedLoginReply struct {
 	Error string `json:"error,omitempty"`
 }
 
-func (d *DesktopGateway) trustedLogin(w http.ResponseWriter, r *http.Request) {
+func (d *DesktopGateway) trustedLogin(w http.ResponseWriter, r *http.Request, trusted bool) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "需要 POST 请求", 405)
 		return
@@ -45,8 +45,12 @@ func (d *DesktopGateway) trustedLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	d.change.Lock()
 	defer d.change.Unlock()
-	session, remote, err := d.acquire(in.ConnectionID)
-	local, ok := d.local.(interface{ OpenLocalController() (*Controller, error) })
+	session, remote, err := d.acquireView(in.ConnectionID, trusted)
+	controller := d.local
+	if d.Active != nil && d.Active.Local != nil {
+		controller = d.Active.Local
+	}
+	local, ok := controller.(interface{ OpenLocalController() (*Controller, error) })
 	if err != nil || remote || !ok {
 		http.Error(w, "请返回当前本机工作台", 409)
 		return

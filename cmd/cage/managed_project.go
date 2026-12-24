@@ -39,6 +39,16 @@ func checkManagedInvocation(config string, args []string) error {
 	}
 	// Lima re-execs the VM worker from the setup/start child, one level
 	// below the controller. Pin both its instance and its writable endpoints.
+	if len(args) == 0 {
+		return refused
+	}
+	if slices.Equal(args, []string{"log-relay", "controller"}) {
+		dir, e := os.Getwd()
+		if e == nil && dir == profile && desktopclient.RemoteInstanceID.MatchString(os.Getenv("CAGE_DESKTOP_START_ID")) && desktopclient.ControllerLaunchPending(profile) {
+			return nil
+		}
+		return refused
+	}
 	if args[0] == "--debug" {
 		args = args[1:]
 	}

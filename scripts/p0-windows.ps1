@@ -2,7 +2,7 @@
 # Use a private toolchain for P0. No installer, system PATH change or user profile launch.
 [CmdletBinding()]
 param(
-    [ValidateSet('Check', 'Build', 'Test', 'Controllers', 'Projects', 'OfflineVM')]
+    [ValidateSet('Check', 'Build', 'Test', 'Controllers', 'Projects', 'Gateway', 'OfflineVM')]
     [string]$Action = 'Check',
     [string]$Lab = (Join-Path $PSScriptRoot '..\..\.p0')
 )
@@ -47,6 +47,13 @@ try {
     uv --version
     node --version
     npm.cmd --version
+    if ($Action -eq 'Gateway') {
+        $exe = Join-Path $labRoot 'build/cage.exe'
+        if (!(Test-Path -LiteralPath $exe)) { throw 'Run -Action Build first.' }
+        $previous['CAGE_P2_TEST_EXE'] = $env:CAGE_P2_TEST_EXE
+        $env:CAGE_P2_TEST_EXE = $exe
+        go test -count=1 -v -run '^TestProjectGateway' ./internal/workbench
+    }
     if ($Action -eq 'Projects') {
         go test -count=1 -v ./internal/projectenv
         go test -count=1 -v -run '^(TestManagedProjectDualController|TestManagedProjectRejectsSecondGrantBeforeSSH|TestManagedInvocationRequiresController)$' ./internal/workbench ./cmd/cage

@@ -194,3 +194,12 @@ test("remote plugin sync and bridge endpoints bind to the active connection head
     ["/api/client/plugins/bridge", "first"],
   ]);
 });
+
+test("project storage follows project and instance across fresh generations", () => {
+  const a = {mode: "local", project_id: "a", instance_id: "one", connection_id: "old"};
+  const key = change => clientStorageKey("layout", {...a, ...change});
+  assert.equal(key(), key({connection_id: "new"}));
+  assert.notEqual(key(), key({project_id: "b"}));
+  assert.notEqual(key(), key({instance_id: "two"}));
+  assert.notEqual(key(), key({project_id: ""}));
+});
