@@ -21,7 +21,6 @@ import (
 	"time"
 
 	agentvm "github.com/Lee-xeo/Claude-Cage"
-
 	"github.com/Lee-xeo/Claude-Cage/internal/appupdate/managed"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/cli"
@@ -183,6 +182,9 @@ func run() int {
 	// profile is opened keeps `cage version --min` usable on a fresh install.
 	if args[0] == "version" || args[0] == "--version" || args[0] == "-V" || args[0] == "licenses" {
 		return cli.BuildInfo(args[0], args[1:], cli.Stdio())
+	}
+	if err := checkManagedInvocation(hostConfigPath(), args); err != nil {
+		return fail(err)
 	}
 	if args[0] == "agent" {
 		return runAgent(args[1:], os.Stdin, os.Stdout)

@@ -265,6 +265,10 @@ func AcquireStorageUse(profile string) (*os.File, StorageLocation, error) {
 	return lock, loc, nil
 }
 
+func lockStorageFile(f *os.File, exclusive bool) (bool, error) {
+	return storagepath.LockFile(f, exclusive)
+}
+
 func openStorageLock(profile string, exclusive bool) (*os.File, error) {
 	return openStorageLockWithRuntime(context.Background(), profile, exclusive, nil)
 }
@@ -366,6 +370,16 @@ func validateStorageTarget(profile, directory, app, platform string) error {
 		return err
 	}
 	private = append(private, profile, EnvironmentDir(profile))
+	if policy, err := storagepath.ManagedPolicy(profile); err != nil {
+		return err
+	} else if policy.ID != "" {
+		legacy, err := storagepath.LegacyGrants(storagepath.PoolRoot(profile))
+		if err != nil {
+			return err
+		}
+		private = append(private, legacy...)
+		private = append(private, policy.Workspace, storagepath.ProjectTransfers(storagepath.PoolRoot(profile)))
+	}
 	appData := windowsApplicationDataDirectory(app, platform)
 	// Windows reserves this one data folder beside its program files. The
 	// installer preserves it by file ownership during update and uninstall.
@@ -429,6 +443,11 @@ func MoveStorage(ctx context.Context, profile, directory string, expected Storag
 }
 
 func MoveStorageWithRuntime(ctx context.Context, profile, directory string, expected StorageLocation, runtime StorageRuntime, report func(copied, total int64)) (loc StorageLocation, err error) {
+	pool, err := storagepath.Lease(profile, storagepath.Managed(profile))
+	if err != nil {
+		return loc, err
+	}
+	defer pool.Close()
 	lock, err := openStorageLockWithRuntime(ctx, profile, true, runtime)
 	if err != nil {
 		return loc, err
@@ -702,6 +721,11 @@ func recoverStorageWithRuntime(ctx context.Context, profile string, runtime Stor
 // are never deleted; detached storage metadata is preserved in a private
 // recovery archive inside profile before recreating a clean local state folder.
 func ResetBrokenStorageForRebuild(profile string) error {
+	lease, e := storagepath.Lease(profile, false)
+	if e != nil {
+		return e
+	}
+	defer lease.Close()
 	f, err := os.OpenFile(filepath.Join(profile, "environment-storage.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err

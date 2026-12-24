@@ -16,13 +16,17 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/projectenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
 	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 // Real controllers and clone records, with no VM, network setup or installed
 // desktop required. Never discover or release an existing user controller.
-func TestProjectEnvironmentDualController(t *testing.T) {
+func TestProjectEnvironmentDualController(t *testing.T) { dualController(t, false) }
+func TestManagedProjectDualController(t *testing.T)     { dualController(t, true) }
+
+func dualController(t *testing.T, managed bool) {
 	parent := os.TempDir()
 	// Match the short-root convention in TestAppCloneIndependentFirstRun.
 	// The standard Windows TEMP prefix overflows Lima's socket budget.
@@ -68,19 +72,40 @@ func TestProjectEnvironmentDualController(t *testing.T) {
 		pid            int
 		done           chan error
 	}
+	pool := projectenv.Pool{Root: root}
 	start := func(name string) *side {
 		t.Helper()
 		now := time.Now()
-		item, err := storagepath.NewClone(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := new(Server).createAppClone(ctx, root, item, false); err != nil {
-			t.Fatal(err)
-		}
-		profile := filepath.Join(root, "clones", item.ID)
-		if got, ok := storagepath.ReadClone(profile); !ok || got != item {
-			t.Fatal("clone registration failed")
+		var profile string
+		if managed {
+			workspace := filepath.Join(home, name)
+			if err := os.Mkdir(workspace, 0700); err != nil {
+				t.Fatal(err)
+			}
+			c, err := pool.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			project, err := pool.Create(ctx, projectenv.CreateRequest{Name: name, RequestID: randomToken()[:32], Workspace: workspace, Revision: c.Revision})
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile, err = pool.Resolve(project.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			item, err := storagepath.NewClone(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := new(Server).createAppClone(ctx, root, item, false); err != nil {
+				t.Fatal(err)
+			}
+			profile = filepath.Join(root, "clones", item.ID)
+			if got, ok := storagepath.ReadClone(profile); !ok || got != item {
+				t.Fatal("clone registration failed")
+			}
 		}
 		config := filepath.Join(profile, "config.json")
 		c := &side{
@@ -159,7 +184,11 @@ func TestProjectEnvironmentDualController(t *testing.T) {
 		}
 		return v
 	}
-	a, b := start("P0-A"), start("P0-B")
+	prefix := "P0-"
+	if managed {
+		prefix = "P1-"
+	}
+	a, b := start(prefix+"A"), start(prefix+"B")
 	if a.pid == b.pid || a.status.ControllerID == b.status.ControllerID || a.session.Origin == b.session.Origin ||
 		a.session.Manifest.InstanceID == b.session.Manifest.InstanceID || storagepath.Overlap(a.transfer, b.transfer) ||
 		storagepath.Overlap(a.disk, b.disk) {
@@ -171,9 +200,25 @@ func TestProjectEnvironmentDualController(t *testing.T) {
 	}
 	for i, c := range []*side{a, b} {
 		pwd := randomToken()
-		name := []string{"P0-A", "P0-B"}[i]
+		name := prefix + []string{"A", "B"}[i]
 		if v := account(c, "/create", map[string]string{"username": name, "password": pwd, "confirm_password": pwd}); !v.Unlocked || v.Username != name {
 			t.Fatal("unexpected initial account state")
+		}
+	}
+	if managed {
+		for _, route := range []string{"projects/client-share", "projects/save", "projects/remove", "host-tools", "host-cli", "clipboard/files", "agent/routes", "app-clones", "mobile-pair", "tailscale", "browser/files/saved"} {
+			req, err := http.NewRequestWithContext(ctx, "GET", a.session.Origin+"/api/"+route, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := a.session.Client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusForbidden {
+				t.Fatalf("route %s: %d", route, res.StatusCode)
+			}
 		}
 	}
 	if account(a, "/suspend", map[string]string{}).Unlocked {
@@ -191,7 +236,7 @@ func TestProjectEnvironmentDualController(t *testing.T) {
 		t.Fatal("reattach lost A identity or unlocked its account")
 	}
 	for _, c := range []*side{a, b} {
-		if v := account(b, "", nil); !v.Unlocked || v.Username != "P0-B" {
+		if v := account(b, "", nil); !v.Unlocked || v.Username != prefix+"B" {
 			t.Fatal("A affected B")
 		}
 		if err := c.session.Close(); err != nil {

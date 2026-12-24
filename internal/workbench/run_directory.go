@@ -72,6 +72,9 @@ func RunDirectory(ctx context.Context, configPath, hostDir string, confirm RunDi
 }
 
 func runDirectory(ctx context.Context, profile, hostDir string, client runShareClient, confirm RunDirectoryConfirm) (string, error) {
+	if storagepath.Managed(profile) {
+		return "", storagepath.ErrProjectBoundary
+	}
 	m := hostCLIMessages(profile)
 	dir, err := filepath.Abs(hostDir)
 	if err == nil {

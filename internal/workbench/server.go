@@ -27,6 +27,8 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/guestos"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostimage"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/projectenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 )
@@ -176,12 +178,31 @@ type Server struct {
 func randomToken() string { return desktopclient.RandomToken() }
 
 func Serve(configPath string) error {
+	if profile := filepath.Dir(configPath); storagepath.Managed(profile) {
+		pool := projectenv.Pool{Root: storagepath.PoolRoot(profile)}
+		dir, err := pool.Resolve(filepath.Base(profile))
+		if err != nil {
+			return err
+		}
+		if configPath != filepath.Join(dir, "config.json") {
+			return storagepath.ErrProjectBoundary
+		}
+	}
 	return desktopclient.WithListener(configPath, func(l *desktopclient.Listener) error { return serve(l, "") })
 }
 
 // ServeDesktop is the desktop window's connection gateway. Its control lock and
 // logs live separately from the workload it may later attach to.
 func ServeDesktop(fullConfigPath string) error {
+	root := filepath.Dir(fullConfigPath)
+	if storagepath.Managed(root) {
+		return storagepath.ErrProjectBoundary
+	}
+	if _, err := os.Lstat(filepath.Join(root, storagepath.ProjectPending)); !os.IsNotExist(err) {
+		if err = (projectenv.Pool{Root: root}).Recover(); err != nil {
+			return err
+		}
+	}
 	return desktopclient.WithListener(desktopclient.DesktopConfigPath(fullConfigPath), func(l *desktopclient.Listener) error { return serve(l, fullConfigPath) })
 }
 
@@ -215,6 +236,9 @@ func serve(l *desktopclient.Listener, fullConfigPath string) (returned error) {
 	defer s.clientState.UIApprovals.Close()
 	defer s.remote.Close()
 	if workload {
+		if _, err = storagepath.ManagedPolicy(profile); err != nil {
+			return err
+		}
 		if err = cage.RecoverStorage(context.Background(), profile, nil); err != nil {
 			s.failStorageRecovery(err)
 		}
@@ -251,7 +275,9 @@ func serve(l *desktopclient.Listener, fullConfigPath string) (returned error) {
 				return err
 			}
 		}
-		s.bundledPlugins().ensure()
+		if !storagepath.Managed(profile) {
+			s.bundledPlugins().ensure()
+		}
 		if e := s.retireLocalProxyCore(); e != nil {
 			// Revoke the gate even if the old process cannot be stopped.
 			// Keep the workbench available for importing its replacement.
@@ -270,15 +296,19 @@ func serve(l *desktopclient.Listener, fullConfigPath string) (returned error) {
 		if s.networkPaused {
 			_ = s.closeProxyGate("网络保持暂停，请手动恢复后再联网")
 		}
-		if err := s.loadAgentAwake(); err != nil {
-			diagnostics.Log("warn", "agent-awake", err.Error())
+		if !storagepath.Managed(profile) {
+			if err := s.loadAgentAwake(); err != nil {
+				diagnostics.Log("warn", "agent-awake", err.Error())
+			}
+			defer s.stopAgentAwake(false)
 		}
-		defer s.stopAgentAwake(false)
 		s.startMonitors()
-		if err = s.restorePhone(); err != nil {
-			s.phones.status = "无法恢复手机配对，请移除旧记录后重试"
+		if !storagepath.Managed(profile) {
+			if err = s.restorePhone(); err != nil {
+				s.phones.status = "无法恢复手机配对，请移除旧记录后重试"
+			}
+			defer s.stopPhone()
 		}
-		defer s.stopPhone()
 	}
 	s.identity, err = l.Publish()
 	if err != nil {
@@ -460,7 +490,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/terminals/{id}/login-link", s.terminalLoginLink)
 	mux.HandleFunc("POST /api/terminals/{id}/metadata", s.terminalSessionMetadata)
 	mux.HandleFunc("GET /api/terminals/{id}/stream", s.terminalStream)
-	return client.Handler(mux, &desktopclient.LocalRoutes{
+	handler := client.Handler(mux, &desktopclient.LocalRoutes{
 		PluginView:        s.servePluginView,
 		CheckInstallation: func() error { _, err := guestos.LoadInstallation(s.profile); return err },
 		AuthenticateCLI: func(r *http.Request) bool {
@@ -468,6 +498,10 @@ func (s *Server) handler() http.Handler {
 		},
 		Serve: func(w http.ResponseWriter, r *http.Request) { s.serveLocal(mux, w, r) },
 	})
+	if storagepath.Managed(s.profile) {
+		return managedRoutes(handler)
+	}
+	return handler
 }
 
 func (s *Server) serveLocal(mux http.Handler, w http.ResponseWriter, r *http.Request) {

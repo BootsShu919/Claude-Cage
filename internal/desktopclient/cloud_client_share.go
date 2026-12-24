@@ -157,6 +157,23 @@ func (s *Endpoint) ClientProjectRoot(path string) (string, error) {
 
 func (s *Endpoint) createClientProjectShare(request context.Context, session *remotehost.Session, path string, readonly bool) (ClientProjectShare, error) {
 	var empty ClientProjectShare
+	profile := s.Profile
+	if s.DesktopEntry {
+		profile = filepath.Dir(profile)
+	}
+	if storagepath.Managed(profile) {
+		return empty, storagepath.ErrProjectBoundary
+	}
+	lease, err := storagepath.Lease(profile, false)
+	if err != nil {
+		return empty, err
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			lease.Close()
+		}
+	}()
 	// On Windows SameFile may lazily resolve an identity returned by os.Stat.
 	// Keep a directory handle until the restricted service has pinned it too.
 	picked, err := os.OpenRoot(path)
@@ -224,7 +241,9 @@ func (s *Endpoint) createClientProjectShare(request context.Context, session *re
 	g.mu.Unlock()
 	endpoint := session.Origin + "/api/projects/client-share?id=" + id
 	upgraded := make(chan struct{})
+	handedOff = true
 	go func() {
+		defer lease.Close()
 		defer func() {
 			cancel()
 			files.Close()

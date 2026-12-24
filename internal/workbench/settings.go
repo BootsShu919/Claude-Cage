@@ -20,6 +20,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 	"github.com/Lee-xeo/Claude-Cage/internal/mounts"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 type Preferences = controlapi.Preferences
@@ -54,6 +55,24 @@ func environmentWorkspace(profile string) string { return cage.EnvironmentDir(pr
 func guestPath(path string) string { return paths.Guest(paths.Host(path)) }
 
 func (s *Server) prepareEnvironment() error {
+	if policy, err := storagepath.ManagedPolicy(s.profile); err != nil {
+		return err
+	} else if policy.ID != "" {
+		if _, err = desktopclient.ValidateWorkspace(policy.Workspace, s.profile); err != nil {
+			return err
+		}
+		if _, err = desktopclient.ValidateTransfer(s.environmentDir(), s.profile); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.preferences.Workspace != "" && s.preferences.Workspace != policy.Workspace {
+			return storagepath.ErrProjectBoundary
+		}
+		s.preferences.Workspace = policy.Workspace
+		s.preferences.HostTools = false
+		return writePrivate(filepath.Join(s.profile, "workbench.json"), s.preferences)
+	}
 	record, err := cage.LoadEnvironmentRecord(s.profile)
 	if err != nil {
 		return err
@@ -87,7 +106,7 @@ func (s *Server) prepareEnvironment() error {
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return err
 	}
-	path, err = desktopclient.ValidateWorkspace(path, s.profile)
+	path, err = desktopclient.ValidateTransfer(path, s.profile)
 	if err != nil {
 		return err
 	}

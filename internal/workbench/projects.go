@@ -20,6 +20,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 // connectProject is the shared project entry point. Callers hold the lifecycle
@@ -30,6 +31,9 @@ func (s *Server) connectProject(path string, add bool) (string, error) {
 		path = s.workspace()
 	}
 	if isClientMountPath(path) {
+		if storagepath.Managed(s.profile) {
+			return "", storagepath.ErrProjectBoundary
+		}
 		return s.clientMountWorkspace(path)
 	}
 	path, err := desktopclient.ValidateWorkspace(path, s.profile)
@@ -205,6 +209,19 @@ func (s *Server) ensureProjectShare(path string) (returned error) {
 	if closing {
 		return errJobsClosed
 	}
+	var lease *os.File
+	if !storagepath.Managed(s.profile) {
+		var err error
+		lease, err = storagepath.Lease(s.profile, false)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if lease != nil {
+				lease.Close()
+			}
+		}()
+	}
 	path, err := desktopclient.ValidateWorkspace(path, s.profile)
 	if err != nil {
 		return err
@@ -230,6 +247,21 @@ func (s *Server) ensureProjectShare(path string) (returned error) {
 			current.close()
 		default:
 			return nil
+		}
+	}
+	if storagepath.Managed(s.profile) {
+		// On Windows keep delete sharing disabled until the confined SFTP
+		// server has pinned the same directory and answered the mount probe.
+		pin, e := os.OpenRoot(path)
+		if e != nil {
+			return e
+		}
+		defer pin.Close()
+		if _, err = desktopclient.ValidateWorkspace(path, s.profile); err != nil {
+			return err
+		}
+		if err = storagepath.CheckTree(path); err != nil {
+			return err
 		}
 	}
 	ctx, cancel := context.WithTimeout(s.operationContext(), 15*time.Second)
@@ -265,6 +297,10 @@ func (s *Server) ensureProjectShare(path string) (returned error) {
 	s.mu.Unlock()
 	script := mount.Command(filepath.ToSlash(path), projectShareOptions(owner, cache))
 	cmd := s.sshCommand(s.lifetimeContext(), "-T", s.sshTarget(), "--", script)
+	// Recheck after guest setup and immediately before opening the transport.
+	if _, err = desktopclient.ValidateWorkspace(path, s.profile); err != nil {
+		return err
+	}
 	share, err := startProjectTransport(cmd, path, owner)
 	if err != nil {
 		return err
@@ -287,6 +323,10 @@ func (s *Server) ensureProjectShare(path string) (returned error) {
 	s.mu.Lock()
 	if s.projectShares == nil {
 		s.projectShares = map[string]*projectShare{}
+	}
+	if lease != nil {
+		go func(f *os.File) { <-share.done; f.Close() }(lease)
+		lease = nil
 	}
 	s.projectShares[path] = share
 	s.mu.Unlock()
@@ -408,6 +448,9 @@ func (s *Server) projectPaths() ([]string, error) {
 }
 
 func (s *Server) projectPathsFrom(saved sharedProjects) []string {
+	if storagepath.Managed(s.profile) {
+		return saved.Paths
+	}
 	paths := make([]string, 0, len(saved.Paths)+1)
 	seen := make(map[string]bool, len(saved.Paths)+1)
 	s.mu.Lock()
@@ -427,6 +470,9 @@ func (s *Server) projectWorkspace(path string) (string, error) {
 		path = s.workspace()
 	}
 	if isClientMountPath(path) {
+		if storagepath.Managed(s.profile) {
+			return "", storagepath.ErrProjectBoundary
+		}
 		return s.clientMountWorkspace(path)
 	}
 	paths, err := s.projectPaths()
@@ -442,6 +488,10 @@ func (s *Server) projectWorkspace(path string) (string, error) {
 }
 
 func (s *Server) rememberSharedProject(path string) error {
+	if storagepath.Managed(s.profile) {
+		_, err := desktopclient.ValidateWorkspace(path, s.profile)
+		return err
+	}
 	var saved sharedProjects
 	if b, err := os.ReadFile(filepath.Join(s.profile, "projects.json")); err == nil {
 		if err = json.Unmarshal(b, &saved); err != nil {
@@ -459,13 +509,19 @@ func (s *Server) rememberSharedProject(path string) error {
 	return writePrivate(filepath.Join(s.profile, "projects.json"), saved)
 }
 func (s *Server) restoreProjectShares() {
-	var saved sharedProjects
-	if b, err := os.ReadFile(filepath.Join(s.profile, "projects.json")); err == nil {
-		_ = json.Unmarshal(b, &saved)
-	}
+	saved, err := s.readSharedProjects()
 	s.mu.Lock()
 	current := s.preferences.Workspace
 	s.mu.Unlock()
+	if err == nil && storagepath.Managed(s.profile) && (len(saved.Paths) != 1 || current != saved.Paths[0]) {
+		err = storagepath.ErrProjectBoundary
+	}
+	if err != nil {
+		s.mu.Lock()
+		s.projectErrors = []projectShareError{{Message: err.Error()}}
+		s.mu.Unlock()
+		return
+	}
 	if current != "" {
 		found := false
 		for _, p := range saved.Paths {

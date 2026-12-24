@@ -159,6 +159,9 @@ func (ft NativeFiles) BrowserFile(action, id, destination string) (SavedDownload
 			return result, errors.New("所选保存文件夹已不可用")
 		}
 		destination = filepath.Join(parent, filepath.Base(destination))
+		if err = ft.CheckProjectFiles(destination); err != nil {
+			return result, err
+		}
 		request, _ := http.NewRequest("GET", client.Origin+"/api/browser/files/downloads/"+id+"/content", nil)
 		request.Header.Set("Origin", client.Origin)
 		client.HTTP.Timeout = 30 * time.Minute
@@ -179,6 +182,9 @@ func (ft NativeFiles) BrowserFile(action, id, destination string) (SavedDownload
 			return result, err
 		}
 	} else {
+		if err = ft.CheckProjectFiles(result.Path); err != nil {
+			return result, err
+		}
 		file, err := OpenDownloadedFile(result.Path)
 		if err != nil {
 			return result, errors.New("文件已移动、删除或无法访问")

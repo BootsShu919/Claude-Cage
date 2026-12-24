@@ -913,7 +913,7 @@ func (s *Server) inspectVMLayout() (bool, bool) {
 		}
 		return inspection.FilesystemConfined, inspection.NetworkConfined
 	}
-	workspace, err := desktopclient.ValidateWorkspace(s.environmentDir(), s.profile)
+	workspace, err := desktopclient.ValidateTransfer(s.environmentDir(), s.profile)
 	if err != nil {
 		return false, false
 	}

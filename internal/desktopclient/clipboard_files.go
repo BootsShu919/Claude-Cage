@@ -46,6 +46,13 @@ func ReceiveClipboardArchive(response *http.Response, cache clipboardfiles.Cache
 
 // Native helpers stream bytes directly, keeping host paths out of the WebView.
 func (ft NativeFiles) ClipboardFiles(operation string, args []string) (map[string]any, error) {
+	var selected []string
+	if operation == "send" {
+		selected = args
+	}
+	if err := ft.CheckProjectFiles(selected...); err != nil {
+		return nil, err
+	}
 	cache, err := clipboardfiles.UserCacheStore()
 	if err != nil {
 		return nil, err

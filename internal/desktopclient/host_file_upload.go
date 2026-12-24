@@ -106,6 +106,9 @@ func (ft NativeFiles) UploadHostFiles(target, id string, paths []string) (map[st
 	if (target != "browser" && target != "desktop" && target != "terminal") || !ValidFileTargetID(target, id) {
 		return nil, errors.New("文件上传目标无效")
 	}
+	if err := ft.CheckProjectFiles(paths...); err != nil {
+		return nil, err
+	}
 	files, err := openSelectedHostFiles(paths)
 	if err != nil {
 		return nil, err

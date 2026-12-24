@@ -12,11 +12,18 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 type projectGroup = controlapi.ProjectGroup
 
 func (s *Server) readSharedProjects() (sharedProjects, error) {
+	if policy, err := storagepath.ManagedPolicy(s.profile); err != nil {
+		return sharedProjects{}, err
+	} else if policy.ID != "" {
+		paths := []string{policy.Workspace}
+		return sharedProjects{Paths: paths, Groups: []projectGroup{{Workspace: policy.Workspace, Folders: paths}}}, nil
+	}
 	var saved sharedProjects
 	data, err := os.ReadFile(filepath.Join(s.profile, "projects.json"))
 	if os.IsNotExist(err) {
@@ -111,6 +118,10 @@ func (s *Server) projectConnectionError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) saveProject(w http.ResponseWriter, r *http.Request) {
+	if storagepath.Managed(s.profile) {
+		http.Error(w, storagepath.ErrProjectBoundary.Error(), http.StatusForbidden)
+		return
+	}
 	var input projectGroup
 	if !readJSON(w, r, &input) {
 		return

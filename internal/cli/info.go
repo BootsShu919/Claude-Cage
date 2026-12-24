@@ -15,6 +15,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/mounts"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 	"github.com/Lee-xeo/Claude-Cage/internal/state"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
@@ -36,6 +37,9 @@ func (e *app) refs() []mounts.Ref {
 // entries are the usable entries of ~/.agent-vm/volumes for the project
 // dir, their warnings on warn.
 func (e *app) entries(dir string, warn io.Writer) []mounts.Entry {
+	if e.cageProfile != "" && storagepath.Managed(e.cageProfile) {
+		return nil
+	}
 	return mounts.Entries(e.state.Path("volumes"), dir, paths.Home(), e.refs(), warn)
 }
 

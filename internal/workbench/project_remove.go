@@ -8,9 +8,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 func (s *Server) removeProject(w http.ResponseWriter, r *http.Request) {
+	if storagepath.Managed(s.profile) {
+		http.Error(w, storagepath.ErrProjectBoundary.Error(), http.StatusForbidden)
+		return
+	}
 	var input struct {
 		Workspace string `json:"workspace"`
 	}

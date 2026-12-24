@@ -48,6 +48,9 @@ func (s *Server) checkCLIAccountUse(account claudeSelection, changing bool) erro
 // Caller holds the environment operation lock. A lock during a mount must
 // not turn into a persisted directory grant after the user has locked Cage.
 func (s *Server) shareCLIProject(ctx context.Context, dir string) error {
+	if storagepath.Managed(s.profile) {
+		return storagepath.ErrProjectBoundary
+	}
 	s.mu.Lock()
 	previous := s.projectShares[dir]
 	s.mu.Unlock()
@@ -111,6 +114,9 @@ func (s *Server) releaseCLIProcess(use *hostCLIUse) {
 }
 
 func (s *Server) cliExtraDir(value, cwd string, use *hostCLIUse) (string, error) {
+	if storagepath.Managed(s.profile) {
+		return "", storagepath.ErrProjectBoundary
+	}
 	if value == "" {
 		return value, nil
 	}

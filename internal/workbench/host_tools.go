@@ -19,6 +19,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
@@ -115,6 +116,9 @@ func (s *Server) ensureHostTools() error {
 }
 
 func (s *Server) ensureHostToolsLocked() error {
+	if storagepath.Managed(s.profile) {
+		return nil
+	}
 	if s.clientOnly {
 		return nil
 	}
@@ -208,6 +212,9 @@ func (s *Server) loadHostPlugins(serving bool, pages *hostTools) (*hostTools, *d
 	// Preferences include the command every new terminal runs.
 	approvals.NeverAlways[workspaceControlPlugin+"/"+workspaceControlPreferencesTool] = true
 	ctx, cancel := context.WithCancel(s.lifetimeContext())
+	if storagepath.Managed(s.profile) {
+		return &hostTools{ctx: ctx, cancel: cancel, done: make(chan struct{})}, approvals
+	}
 	// Plugins the user installed run beside the built-in command tool. One
 	// that fails to load is left out; the rest still work.
 	s.mu.Lock()

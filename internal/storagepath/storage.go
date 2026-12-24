@@ -83,10 +83,7 @@ func Overlap(a, b string) bool {
 	return Contains(a, b) || Contains(b, a)
 }
 
-// Transfers keeps each profile's downloads outside its private files and
-// outside the transfer directories mounted by other members of the family.
-func Transfers(profile string) string {
-	root := CloneRoot(profile)
+func transferBase(root string) (string, string) {
 	base := filepath.Clean(root)
 	relative := ""
 	if home, err := os.UserHomeDir(); err == nil {
@@ -97,6 +94,22 @@ func Transfers(profile string) string {
 			}
 		}
 	}
+	return base, relative
+}
+
+func ProjectTransfers(root string) string {
+	base, relative := transferBase(root)
+	return filepath.Join(base+"-project-downloads", relative)
+}
+
+// Transfers keeps each profile's downloads outside its private files and
+// outside the transfer directories mounted by other members of the family.
+func Transfers(profile string) string {
+	root := PoolRoot(profile)
+	if Managed(profile) {
+		return filepath.Join(ProjectTransfers(root), filepath.Base(profile))
+	}
+	base, relative := transferBase(root)
 	path := filepath.Join(base+"-downloads", relative)
 	if root != profile {
 		path = filepath.Join(base+"-clone-downloads", relative, filepath.Base(profile))
@@ -110,11 +123,16 @@ func Transfers(profile string) string {
 // Private reports every externally located copy, including old
 // disks retained for recovery. The main profile itself is already private.
 func Private(profile string) ([]string, error) {
-	private, err := privateStorage(profile)
+	private, err := profileCopies(profile)
 	if err != nil {
 		return nil, err
 	}
-	root := CloneRoot(profile)
+	root := PoolRoot(profile)
+	managed, err := projectPrivate(profile, root)
+	if err != nil {
+		return nil, err
+	}
+	private = append(private, managed...)
 	clones, err := ListClones(root)
 	if err != nil {
 		return nil, err
@@ -129,7 +147,7 @@ func Private(profile string) ([]string, error) {
 		if paths.Equal(other, profile) {
 			continue
 		}
-		dirs, err := privateStorage(other)
+		dirs, err := profileCopies(other)
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +160,45 @@ func Private(profile string) ([]string, error) {
 	return private, nil
 }
 
-func privateStorage(profile string) ([]string, error) {
+func profileCopies(profile string) ([]string, error) {
+	if !Managed(profile) && !present(filepath.Join(PoolRoot(profile), ProjectCatalog)) {
+		return storageRecords(profile)
+	}
+	return StorageCopies(profile)
+}
+
+// StorageCopies includes detached disks whose location records were moved
+// into a recovery archive. An archive is never itself a profile to activate.
+func StorageCopies(profile string) ([]string, error) {
+	dirs, err := storageRecords(profile)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(profile)
+	if os.IsNotExist(err) {
+		return dirs, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "storage-recovery-archive-") {
+			continue
+		}
+		archive := filepath.Join(profile, entry.Name())
+		if !realDirectory(archive) {
+			return nil, ErrProjectRecovery
+		}
+		copies, e := storageRecords(archive)
+		if e != nil {
+			return nil, ErrProjectRecovery
+		}
+		dirs = append(dirs, copies...)
+	}
+	return dirs, nil
+}
+
+func storageRecords(profile string) ([]string, error) {
 	r, err := ReadRecord(profile)
 	if err != nil {
 		return nil, err
@@ -169,7 +225,11 @@ func privateStorage(profile string) ([]string, error) {
 	if err = json.Unmarshal(b, &p); err != nil {
 		return nil, err
 	}
-	return append(private, p.Next.Directory), nil
+	if !filepath.IsAbs(p.Next.Directory) {
+		return nil, ErrProjectRecovery
+	}
+	private = append(private, p.Next.Directory)
+	return append(private, p.Next.Backups...), nil
 }
 
 func Anchor(profile string) string { return filepath.Join(profile, "state") }

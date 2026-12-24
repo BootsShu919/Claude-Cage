@@ -22,6 +22,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostimage"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 )
@@ -116,6 +117,9 @@ func (s *Server) guestControlWithStderr(ctx context.Context, script string) ([]b
 	return s.link().output(ctx, script, "", true)
 }
 func (s *Server) attach() error {
+	if _, err := storagepath.ManagedPolicy(s.profile); err != nil {
+		return err
+	}
 	if err := s.requireStorageReady(); err != nil {
 		return err
 	}
@@ -500,7 +504,7 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 			return errors.New("请从首次安装入口完成本机系统材料准备")
 		}
 	}
-	if _, err := desktopclient.ValidateWorkspace(s.environmentDir(), s.profile); err != nil {
+	if _, err := desktopclient.ValidateTransfer(s.environmentDir(), s.profile); err != nil {
 		return err
 	}
 	reconnectContainer := false
@@ -816,6 +820,13 @@ func (s *Server) apply(v savedProfile, validate bool) error {
 }
 
 func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool) error {
+	if policy, err := storagepath.ManagedPolicy(s.profile); err != nil {
+		return err
+	} else if policy.ID != "" {
+		if v.Preferences.Workspace != policy.Workspace || v.Preferences.HostTools {
+			return storagepath.ErrProjectBoundary
+		}
+	}
 	old, err := loadConfig(s.configPath)
 	if err != nil {
 		return err

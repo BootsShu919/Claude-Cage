@@ -42,6 +42,9 @@ func DefaultEnvironmentDir(profile string) string {
 // EnvironmentDir is the internal transfer directory, independent of the selected
 // project. Existing records and VM names retain their legacy paths.
 func EnvironmentDir(profile string) string {
+	if storagepath.Managed(profile) {
+		return DefaultEnvironmentDir(profile)
+	}
 	if saved, err := LoadEnvironmentRecord(profile); err == nil && saved.Directory != "" {
 		return saved.Directory
 	}

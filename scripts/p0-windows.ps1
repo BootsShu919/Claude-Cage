@@ -2,7 +2,7 @@
 # Use a private toolchain for P0. No installer, system PATH change or user profile launch.
 [CmdletBinding()]
 param(
-    [ValidateSet('Check', 'Build', 'Test', 'Controllers', 'OfflineVM')]
+    [ValidateSet('Check', 'Build', 'Test', 'Controllers', 'Projects', 'OfflineVM')]
     [string]$Action = 'Check',
     [string]$Lab = (Join-Path $PSScriptRoot '..\..\.p0')
 )
@@ -47,6 +47,10 @@ try {
     uv --version
     node --version
     npm.cmd --version
+    if ($Action -eq 'Projects') {
+        go test -count=1 -v ./internal/projectenv
+        go test -count=1 -v -run '^(TestManagedProjectDualController|TestManagedProjectRejectsSecondGrantBeforeSSH|TestManagedInvocationRequiresController)$' ./internal/workbench ./cmd/cage
+    }
     if ($Action -eq 'Controllers') {
         go test -count=1 -v -run '^(TestProjectEnvironmentDualController|TestAppCloneIndependentFirstRun)$' ./internal/workbench
     }
@@ -59,7 +63,7 @@ try {
         npm.cmd --prefix ui run lint
         npm.cmd --prefix ui test
         dotnet run --project desktop/windows.tests/Cage.Windows.Tests.csproj
-        go test -p 2 -count=1 -timeout 9m ./internal/desktopclient ./internal/workbench ./internal/storagepath ./internal/managedproxy ./internal/exitpolicy ./internal/cage
+        go test -p 2 -count=1 -timeout 9m ./internal/desktopclient ./internal/workbench ./internal/storagepath ./internal/managedproxy ./internal/exitpolicy ./internal/cage ./internal/projectenv ./cmd/cage
     }
     if ($Action -eq 'Build') {
         . ./scripts/windows-common.ps1

@@ -3,25 +3,11 @@
 package cage
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
-
-	"golang.org/x/sys/unix"
 )
 
-func lockStorageFile(f *os.File, exclusive bool) (bool, error) {
-	mode := unix.LOCK_SH
-	if exclusive {
-		mode = unix.LOCK_EX
-	}
-	err := unix.Flock(int(f.Fd()), mode|unix.LOCK_NB)
-	if errors.Is(err, unix.EWOULDBLOCK) {
-		return false, nil
-	}
-	return err == nil, err
-}
 func linkStorage(link, target string) error { return os.Symlink(target, link) }
 func sparseStorageFile(*os.File) error      { return nil }
 

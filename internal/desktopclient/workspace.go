@@ -13,6 +13,15 @@ import (
 )
 
 func ValidateWorkspace(path, profile string) (string, error) {
+	return validateWorkspace(path, profile, false)
+}
+
+// The internal VM transfer mount is never a selectable project.
+func ValidateTransfer(path, profile string) (string, error) {
+	return validateWorkspace(path, profile, true)
+}
+
+func validateWorkspace(path, profile string, transfer bool) (string, error) {
 	home, _ := os.UserHomeDir()
 	if strings.HasPrefix(path, "~/") {
 		path = filepath.Join(home, path[2:])
@@ -31,6 +40,20 @@ func ValidateWorkspace(path, profile string) (string, error) {
 			reason = pe.Err
 		}
 		return "", errors.New("项目目录无法访问：" + reason.Error())
+	}
+	if storagepath.Managed(profile) {
+		policy, err := storagepath.ManagedPolicy(profile)
+		if err != nil {
+			return "", err
+		}
+		expected := policy.Workspace
+		if transfer {
+			expected = storagepath.Transfers(profile)
+		}
+		if !paths.Equal(abs, expected) || !paths.Equal(filepath.Clean(path), expected) {
+			return "", storagepath.ErrProjectBoundary
+		}
+		abs = expected
 	}
 	st, err := os.Stat(abs)
 	if err != nil || !st.IsDir() {

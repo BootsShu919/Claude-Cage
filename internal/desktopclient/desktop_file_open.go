@@ -46,7 +46,9 @@ func (ft NativeFiles) DesktopFile(id string) (map[string]any, error) {
 	} else if request.ID != id || !filepath.IsAbs(request.Path) || (request.Action != "open" && request.Action != "reveal") {
 		err = errors.New("文件打开响应无效")
 	} else {
-		err = OpenHostFile(request.Path, request.Action)
+		if err = ft.CheckProjectFiles(request.Path); err == nil {
+			err = OpenHostFile(request.Path, request.Action)
+		}
 	}
 	message := ""
 	if err != nil {
