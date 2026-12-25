@@ -103,6 +103,10 @@ Project commands share their current folder. Management commands do not.
 `
 
 func main() {
+	if trialBuild == "yes" && !trialProfile() {
+		fmt.Fprintln(os.Stderr, "P6 试用版仅支持独立试用目录")
+		os.Exit(2)
+	}
 	defer func() {
 		if failure := recover(); failure != nil {
 			diagnostics.Log("error", "command", fmt.Sprintf("panic: %v\n%s", failure, debug.Stack()))
@@ -223,6 +227,18 @@ func run() int {
 		if err := checkCloudCommand(filepath.Dir(path), args[0]); err != nil {
 			return fail(err)
 		}
+	}
+	if args[0] == "project-migrate" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		result, err := workbench.MigrateProject(ctx, filepath.Dir(path), args[1:])
+		if err != nil {
+			return fail(err)
+		}
+		if err = json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			return fail(err)
+		}
+		return 0
 	}
 	if args[0] == "update" {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

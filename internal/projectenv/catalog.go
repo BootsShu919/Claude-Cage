@@ -110,7 +110,12 @@ func (pool Pool) Create(ctx context.Context, req CreateRequest) (sp.Project, err
 		return empty, err
 	}
 	defer lease.Close()
-	if err = pool.recover(); err != nil {
+	return pool.createLocked(ctx, req, name)
+}
+
+func (pool Pool) createLocked(ctx context.Context, req CreateRequest, name sp.Clone) (sp.Project, error) {
+	var empty sp.Project
+	if err := pool.recover(); err != nil {
 		return empty, err
 	}
 	c, err := pool.List()
@@ -123,6 +128,9 @@ func (pool Pool) Create(ctx context.Context, req CreateRequest) (sp.Project, err
 	}
 	for _, item := range c.Projects {
 		if item.Request == req.RequestID {
+			if item.Returned {
+				return empty, ErrConflict
+			}
 			p, err := sp.ReadPolicy(pool.profile(item.ID), c, item)
 			if err == nil && paths.Equal(p.Workspace, work) && item.Name == name.Name {
 				return item, nil
@@ -374,6 +382,9 @@ func (pool Pool) Update(id, name string, archived bool, revision uint64) error {
 	for i, item := range c.Projects {
 		if item.ID != id {
 			continue
+		}
+		if item.Returned {
+			return ErrConflict
 		}
 		if item.Archived != archived {
 			lock, e := desktopclient.OpenControllerLock(pool.profile(id), os.O_RDWR|os.O_CREATE)

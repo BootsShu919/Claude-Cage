@@ -50,6 +50,10 @@ internal sealed class AppUpdater : IDisposable
 
     public Dictionary<string, object?> Handle(string operation)
     {
+#if CAGE_TRIAL
+        if (Environment.GetEnvironmentVariable("CAGE_P6_TRIAL") != null)
+            return new(state) { ["phase"] = "manual", ["message"] = "独立试用版不执行安装更新。" };
+#endif
         if (cliProgress != null && operation != "status")
             return new(state) { ["message"] = "此次更新由终端发起，请在运行 cage update 的终端确认或取消" };
         if (Backend.ClientOnly)

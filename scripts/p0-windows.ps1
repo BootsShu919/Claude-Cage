@@ -2,8 +2,10 @@
 # Use a private toolchain for P0. No installer, system PATH change or user profile launch.
 [CmdletBinding()]
 param(
-    [ValidateSet('Check', 'Build', 'Test', 'Controllers', 'Projects', 'Gateway', 'Egress', 'Identity', 'Tree', 'OfflineVM')]
+    [ValidateSet('Check', 'Build', 'Test', 'Controllers', 'Projects', 'Gateway', 'Egress', 'Identity', 'Tree', 'Trial', 'Extended', 'Soak', 'OfflineVM')]
     [string]$Action = 'Check',
+    [string]$SoakExecutable,
+    [ValidateRange(0, 1440)][int]$SoakMinutes = 0,
     [string]$Lab = (Join-Path $PSScriptRoot '..\..\.p0')
 )
 $ErrorActionPreference = 'Stop'
@@ -68,6 +70,24 @@ try {
         try { node scripts/project-tree-smoke.mjs }
         finally { Pop-Location }
     }
+    if ($Action -eq 'Extended') {
+        # CLI fixtures create their own homes and require the generic VM driver.
+        # Never fall back to the logged-in user's default config.
+        $previous['USERPROFILE'] = $env:USERPROFILE
+        $previous['HOME'] = $env:HOME
+        $env:USERPROFILE = Join-Path $labRoot 'guard'
+        $env:HOME = $env:USERPROFILE
+        $env:CLAUDE_CAGE_CONFIG = $null
+        $env:PATH = "$labRoot\bin\runtime\qemu;$env:PATH"
+        go test -p 2 -count=1 -timeout 6m ./internal/agentcli/... ./internal/appupdate/... ./internal/cli/... ./internal/cliconversation ./internal/clipboardfiles ./internal/containerenv ./internal/controlapi ./internal/desktop ./internal/mobilelink/... ./internal/remotehost
+    }
+    if ($Action -eq 'Soak') {
+        $previous['CAGE_P2_TEST_EXE'] = $env:CAGE_P2_TEST_EXE
+        $previous['CAGE_P6_SOAK'] = $env:CAGE_P6_SOAK
+        $env:CAGE_P2_TEST_EXE = if ($SoakExecutable) { (Resolve-Path -LiteralPath $SoakExecutable).Path } else { Join-Path $labRoot 'build/cage.exe' }
+        $env:CAGE_P6_SOAK = "${SoakMinutes}m"
+        go test -count=1 -timeout "$($SoakMinutes + 6)m" -v -run '^TestProjectGatewayExecutable$' ./internal/workbench
+    }
     if ($Action -eq 'Gateway') {
         $exe = Join-Path $labRoot 'build/cage.exe'
         if (!(Test-Path -LiteralPath $exe)) { throw 'Run -Action Build first.' }
@@ -100,7 +120,7 @@ try {
         dotnet run --project desktop/windows.tests/Cage.Windows.Tests.csproj
         go test -p 2 -count=1 -timeout 9m ./internal/desktopclient ./internal/workbench ./internal/storagepath ./internal/managedproxy ./internal/exitpolicy ./internal/cage ./internal/projectenv ./internal/projectexit ./cmd/cage
     }
-    if ($Action -eq 'Build') {
+    if ($Action -in 'Build','Trial') {
         . ./scripts/windows-common.ps1
         npm.cmd --prefix ui run build
         $ver = (Get-Content internal/limaembed/lima-version -Raw).Trim()
@@ -149,9 +169,40 @@ try {
         $tags = 'external_hcs,external_wsl2,yq_noxml,yq_nolua,yq_noini,yq_nohcl,yq_notoml,yq_noprops,yq_nocsv,yq_nouri,yq_nobase64,yq_nosh,yq_noshell'
         # Leave the running integration fixture's bin directory alone.
         $exe = "$labRoot\build\cage.exe"
-        go build -trimpath -tags $tags -ldflags "-s -w -X github.com/lima-vm/lima/v2/pkg/version.Version=$ver" -o $exe ./cmd/cage
+        $flags = "-s -w -X github.com/lima-vm/lima/v2/pkg/version.Version=$ver"
+        if ($Action -eq 'Trial') {
+            $app = Join-Path $labRoot ('p6-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+            $resources = Join-Path $app 'resources'
+            New-Item -ItemType Directory -Path $resources | Out-Null
+            $exe = Join-Path $resources 'cage.exe'
+            $flags += ' -X main.trialBuild=yes'
+            $env:CLAUDE_CAGE_CONFIG = Join-Path $env:USERPROFILE '.cg6-try/config.json'
+        }
+        go build -trimpath -tags $tags -ldflags $flags -o $exe ./cmd/cage
         & $exe verify-vm-assets
         & $exe verify-web-assets
+        if ($Action -eq 'Trial') {
+            $runtime = Join-Path $labRoot 'dist\$_56_\resources'
+            foreach ($leaf in 'licenses','runtime','dependencies.json','mihomo.exe') {
+                Copy-Item -LiteralPath (Join-Path $runtime $leaf) -Destination $resources -Recurse
+            }
+            $version = (Get-Content VERSION -Raw).Trim() + '.p6'
+            dotnet publish desktop/windows/Cage.Windows.csproj -c Release -r win-x64 --self-contained true -p:CageTrial=true -p:NuGetAudit=false -p:RestoreLockedMode=true "-p:Version=$version" "-p:InformationalVersion=$version" -o $app
+            Copy-Item -LiteralPath 'LICENSE' -Destination $app
+            Copy-Item -LiteralPath 'docs/p6-trial.md' -Destination "$app\README.md"
+            Copy-Item -LiteralPath 'scripts/p6-migrate.ps1' -Destination $app
+            # Fresh publish and a strict allow-list: never archive profiles,
+            # the smoke output, runtime logs, or either of the test workspaces.
+            $zip = "$app-win-x64.zip"
+            Push-Location $app
+            try {
+                & "$labRoot\7z\7z.exe" a -tzip -mx=3 -mmt=2 -bso0 $zip Cage.exe resources LICENSE README.md p6-migrate.ps1
+                & "$labRoot\7z\7z.exe" t -bso0 $zip
+            } finally { Pop-Location }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
+            "$hash  $(Split-Path $zip -Leaf)" | Set-Content -LiteralPath "$zip.sha256" -Encoding ascii
+            Write-Output "TRIAL=$app"
+        }
     }
 } finally {
     foreach ($key in $previous.Keys) {

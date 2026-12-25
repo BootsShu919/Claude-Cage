@@ -8,6 +8,12 @@ import (
 // LegacyGrants includes detached profiles. Loading only the currently active
 // folder misses additional folders and grants restored from older versions.
 func LegacyGrants(root string) ([]string, error) {
+	return OtherGrants(root, "", "")
+}
+
+// Exclude only the exact standalone grant being transferred. Downloads,
+// environment storage, aliases, parent grants and other clones still count.
+func OtherGrants(root, source, workspace string) ([]string, error) {
 	clones, err := ListClones(root)
 	if err != nil {
 		return nil, err
@@ -35,11 +41,21 @@ func LegacyGrants(root string) ([]string, error) {
 				return nil, ErrProjectRecovery
 			}
 		}
-		reserved = append(reserved, projects.Paths...)
-		reserved = append(reserved, prefs.Workspace, Transfers(profile), env.Directory, env.IdentityDirectory)
+		grant := func(path string) {
+			if profile != source || path != workspace {
+				reserved = append(reserved, path)
+			}
+		}
+		for _, path := range projects.Paths {
+			grant(path)
+		}
+		grant(prefs.Workspace)
+		reserved = append(reserved, Transfers(profile), env.Directory, env.IdentityDirectory)
 		for _, group := range projects.Groups {
-			reserved = append(reserved, group.Workspace)
-			reserved = append(reserved, group.Folders...)
+			grant(group.Workspace)
+			for _, path := range group.Folders {
+				grant(path)
+			}
 		}
 		extra, e := StorageCopies(profile)
 		if e != nil {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -145,7 +146,7 @@ func (s *Endpoint) ClientRequest(w http.ResponseWriter, r *http.Request) {
 		view := g.Context()
 		if g.Desktop != nil && s.HasTrustedView(r) {
 			view.ProjectManagement = g.Desktop.Projects != nil
-			view.ProjectEnvs = view.ProjectManagement && g.Desktop.Projects.Registered()
+			view.ProjectEnvs = view.ProjectManagement && (g.Desktop.Projects.Registered() || os.Getenv("CAGE_P6_TRIAL") == "trial")
 		}
 		if (view.ProjectID != "" || view.Candidate != nil && view.Candidate.ProjectID != "") && !s.HasTrustedView(r) {
 			http.Error(w, errProjectAccess.Error(), 403)

@@ -13,6 +13,17 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+#if CAGE_TRIAL
+        // Bind before the first reference to Backend or the single-instance key.
+        if (args is ["--install-update"] or ["--cli-update"]) return 2;
+        var smoke = args is ["--smoke-test", _];
+        var sandbox = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), smoke ? ".cg6-smoke" : ".cg6-try");
+        if (Directory.Exists(sandbox) && File.GetAttributes(sandbox).HasFlag(FileAttributes.ReparsePoint)) return 2;
+        Environment.SetEnvironmentVariable("CLAUDE_CAGE_CONFIG", Path.Combine(sandbox, "config.json"));
+        Environment.SetEnvironmentVariable("CAGE_P6_TRIAL", smoke ? "smoke" : "trial");
+        Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", null);
+        Environment.SetEnvironmentVariable("CAGE_UPDATE_CONFIRMATION", null);
+#endif
         if (args is ["--install-update"]) return UpdateInstaller.Run().GetAwaiter().GetResult();
         if (args is ["--cli-update"])
         {

@@ -11,6 +11,16 @@ import (
 // that do not appear in projects.json. OS locks disappear on process exit.
 func Lease(profile string, exclusive bool) (*os.File, error) {
 	root := PoolRoot(profile)
+	f, err := MigrationLease(root, exclusive)
+	if err == nil && present(filepath.Join(root, MigrationPending)) {
+		f.Close()
+		return nil, ErrProjectRecovery
+	}
+	return f, err
+}
+
+// Only migration recovery may enter while the two grants are being exchanged.
+func MigrationLease(root string, exclusive bool) (*os.File, error) {
 	return poolLease(filepath.Join(root, "project-claims.lock"), exclusive)
 }
 

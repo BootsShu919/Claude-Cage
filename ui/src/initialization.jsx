@@ -309,6 +309,18 @@ function Initialization({ initial, onComplete }) {
     await run(async () => {
       const directory = storage.directory.trim();
       if (directory !== storage.location.directory) {
+        // A resumed or externally started installation may have written
+        // a disk since the picker was opened. Never convert a new-folder
+        // request into an implicit cold migration.
+        const latest = await setupApi("/environment/storage");
+        if (latest.directory !== storage.location.directory ||
+            Boolean(latest.missing) !== Boolean(storage.location.missing) ||
+            (latest.has_environment && !latest.missing)) {
+          setStorage({ location: latest, directory: latest.missing ? "" : latest.directory });
+          throw new Error(latest.has_environment && !latest.missing
+            ? "已有虚拟磁盘，继续使用原存储目录。完成初始化后可在设置中迁移。"
+            : "存储操作状态已变化，请核对目录后重试。");
+        }
         const accepted = await setupApi("/environment/storage", {
           directory, previous: storage.location.directory, migrate: false, missing: Boolean(storage.location.missing),
         });

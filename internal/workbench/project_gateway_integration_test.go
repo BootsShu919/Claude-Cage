@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,7 +57,14 @@ func TestProjectGatewayExecutable(t *testing.T) {
 	if err = host.EnsurePrivateDir(root); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	var soak time.Duration
+	if s := os.Getenv("CAGE_P6_SOAK"); s != "" {
+		soak, err = time.ParseDuration(s)
+		if err != nil || soak < 0 || soak > 24*time.Hour {
+			t.Fatal("invalid soak duration")
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute+soak)
 	defer cancel()
 	pool := projectenv.Pool{Root: root}
 	create := func(name string, rev uint64) string {
@@ -214,7 +222,9 @@ func TestProjectGatewayExecutable(t *testing.T) {
 			t.Fatal("wrong local account")
 		}
 	}
+	cold := time.Now()
 	old := selectProject(a, false)
+	startA := time.Since(cold)
 	createAccount("Test-A")
 	type projectAccountView struct {
 		Expected string `json:"expected"`
@@ -261,7 +271,9 @@ func TestProjectGatewayExecutable(t *testing.T) {
 	if selectProject(b, true).ConnectionID != old.ConnectionID || list().Projects[1].ServiceRunning {
 		t.Fatal("cancel changed A or leaked B")
 	}
+	cold = time.Now()
 	other := selectProject(b, false)
+	startB := time.Since(cold)
 	createAccount("Test-B")
 	call("project-account", map[string]string{"action": "register", "email": "TEST-A@example.org"}, nil, 409)
 	call("project-account", map[string]string{"action": "register", "email": "test-b@example.org"}, &second, 200)
@@ -319,6 +331,67 @@ func TestProjectGatewayExecutable(t *testing.T) {
 	l := list()
 	if !l.Projects[1].Locked || !l.Projects[0].ServiceRunning {
 		t.Fatal("wrong background state")
+	}
+	if os.Getenv("CAGE_P6_SOAK") != "" {
+		// Keep the same gateway and two real controllers. No VM, network
+		// proxy, saved credentials or background tasks outside this fixture.
+		ports := map[int]bool{}
+		for _, profile := range []string{entry, filepath.Join(root, "p", a), filepath.Join(root, "p", b)} {
+			var record struct {
+				Port int `json:"port"`
+			}
+			data, e := os.ReadFile(filepath.Join(profile, "control.json"))
+			if e != nil || json.Unmarshal(data, &record) != nil || record.Port < 1 || ports[record.Port] {
+				t.Fatal("controller ports overlap or missing")
+			}
+			ports[record.Port] = true
+		}
+		t.Log("three distinct loopback controller ports")
+		start := time.Now()
+		var samples []time.Duration
+		seen := map[string]bool{again.ConnectionID: true}
+		for i := 0; i < 100 || i%2 != 0 || time.Since(start) < soak; i++ {
+			if len(samples) > 0 && soak > 0 && time.Since(start) < soak {
+				select {
+				case <-time.After(min(30*time.Second, soak/100)):
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			id, instance, user := b, other.InstanceID, "Test-B"
+			if i%2 == 1 {
+				id, instance, user = a, old.InstanceID, "Test-A"
+			}
+			previous := again.ConnectionID
+			begin := time.Now()
+			again = selectProject(id, false)
+			samples = append(samples, time.Since(begin))
+			if again.InstanceID != instance || seen[again.ConnectionID] {
+				t.Fatal("reused connection or wrong VM identity")
+			}
+			seen[again.ConnectionID] = true
+			c.ConnectionID = previous
+			call("account", nil, nil, 409)
+			c.ConnectionID = again.ConnectionID
+			var got accountView
+			call("account", nil, &got, 200)
+			if got.Username != user || got.Unlocked {
+				t.Fatal("session crossed projects")
+			}
+			current := list()
+			for j, row := range current.Projects {
+				if !row.ServiceRunning || row.ControllerID != l.Projects[j].ControllerID {
+					t.Fatal("controller replaced during soak")
+				}
+			}
+			if i%20 == 19 {
+				t.Logf("switches=%d elapsed=%v", i+1, time.Since(start).Round(time.Millisecond))
+			}
+		}
+		slices.Sort(samples)
+		n := len(samples)
+		t.Logf("controller start A=%v B=%v switches=%d p50=%v p95=%v stale_rejected=%d elapsed=%v", startA, startB, n, samples[(n-1)/2], samples[(95*n+99)/100-1], n, time.Since(start))
+		l = list()
 	}
 	stop := func(id, snapshot string, code int) {
 		call("client/project-envs/"+id+"/actions", map[string]any{"action": "stop", "connection_id": again.ConnectionID, "revision": l.Revision, "controller_id": snapshot}, nil, code)
@@ -404,6 +477,24 @@ func TestProjectGatewayExecutable(t *testing.T) {
 		call("client/project-envs/"+id+"/actions", body, nil, 200)
 		call("client/project-envs/"+id+"/actions", body, nil, 409)
 		if action == "archive" {
+			// Archived rows are absent from normal status probes but must
+			// still participate in update admission.
+			lock, e := dc.OpenControllerLock(filepath.Join(root, "p", id), os.O_RDWR|os.O_CREATE)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if e = dc.LockController(lock); e != nil {
+				lock.Close()
+				t.Fatal(e)
+			}
+			blocked := checkProjectUpdate(root)
+			lock.Close()
+			if blocked == nil {
+				t.Fatal("upgrade with archived owner")
+			}
+			if e = checkProjectUpdate(root); e != nil {
+				t.Fatal(e)
+			}
 			call("client/candidate", dc.SwitchRequest{Mode: "local", ProjectID: id, Revision: rev + 1, ConnectionID: last.ConnectionID}, nil, 409)
 		}
 	}

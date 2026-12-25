@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/projectenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
 	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
@@ -146,9 +148,12 @@ func checkProjectUpdate(root string) error {
 	if _, err := os.Stat(root); os.IsNotExist(err) {
 		return nil
 	}
-	if storagepath.PoolRoot(root) != root {
-		return nil
+	root = storagepath.PoolRoot(root)
+	lease, err := storagepath.Lease(root, false)
+	if err != nil {
+		return err
 	}
+	defer lease.Close()
 	p := newProjectDirectory(root, "")
 	c, err := p.List()
 	if err != nil {
@@ -156,6 +161,10 @@ func checkProjectUpdate(root string) error {
 	}
 	for _, item := range c.Projects {
 		if item.Archived {
+			profile := filepath.Join(root, "p", item.ID)
+			if !desktopclient.ControllerLockFree(profile) || desktopclient.ControllerLaunchPending(profile) || migrationStopped(context.Background(), profile) != nil {
+				return errors.New("归档项目仍在运行或无法确认状态，请先检查后再更新 Cage")
+			}
 			continue
 		}
 		local, err := p.Controller(item.ID)
@@ -170,4 +179,50 @@ func checkProjectUpdate(root string) error {
 		}
 	}
 	return nil
+}
+
+func migrationStopped(ctx context.Context, profile string) error {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	if containerenv.Configured(profile) {
+		return storagepath.ErrProjectBoundary
+	}
+	if _, e := os.Lstat(filepath.Join(profile, storagepath.PendingFile)); !os.IsNotExist(e) {
+		return storagepath.ErrProjectRecovery
+	}
+	running, e := controllerVMState(profile)
+	if e != nil || running {
+		return storagepath.ErrProjectBoundary
+	}
+	// A driver or hostagent may outlive its controller, even if the
+	// owner's running record went away mid-shutdown.
+	state := storagepath.Anchor(profile)
+	instances, err := cage.RunningRecordPaths(filepath.Join(state, "lima"))
+	if err != nil {
+		return err
+	}
+	for _, file := range instances {
+		active, _, err := cage.InstanceOwnerRunning(state, filepath.Base(filepath.Dir(file)))
+		if err != nil || active {
+			return storagepath.ErrProjectBoundary
+		}
+	}
+	return managedproxy.ConfirmStopped(ctx, profile)
+}
+
+func MigrateProject(ctx context.Context, root string, args []string) (projectenv.MigrationView, error) {
+	m := projectenv.Migration{Pool: projectenv.Pool{Root: root}, CheckStopped: migrationStopped}
+	switch {
+	case len(args) == 3 && args[0] == "preview":
+		return m.Transfer(ctx, args[1], args[2], "")
+	case len(args) == 4 && args[0] == "apply" && len(args[3]) == 64:
+		return m.Transfer(ctx, args[1], args[2], args[3])
+	case len(args) == 1 && args[0] == "pending":
+		return m.Undo(ctx, "", "")
+	case len(args) == 2 && args[0] == "changes":
+		return m.Undo(ctx, args[1], "")
+	case len(args) == 3 && args[0] == "undo" && len(args[2]) == 64:
+		return m.Undo(ctx, args[1], args[2])
+	}
+	return projectenv.MigrationView{}, errors.New("project-migrate preview DIR NAME | apply DIR NAME CONFIRMATION | pending | changes ID | undo ID CONFIRMATION")
 }

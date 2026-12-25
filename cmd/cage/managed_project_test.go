@@ -46,7 +46,7 @@ func TestManagedInvocationRequiresController(t *testing.T) {
 	if err = checkManagedInvocation(config, []string{"serve"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, cmd := range []string{"desktop", "serve-desktop", "share-project", "project-folder", "claude", "vm-start", "start", "run", "setup", "agent", "hostagent", "upload-files", "browser-file", "info"} {
+	for _, cmd := range []string{"desktop", "serve-desktop", "share-project", "project-folder", "project-migrate", "claude", "vm-start", "start", "run", "setup", "agent", "hostagent", "upload-files", "browser-file", "info"} {
 		if err = checkManagedInvocation(config, []string{cmd}); err == nil {
 			t.Fatal("accepted direct command", cmd)
 		}

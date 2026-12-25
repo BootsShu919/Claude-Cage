@@ -13,11 +13,12 @@ import (
 )
 
 const (
-	ProjectCatalog = "project-catalog.json"
-	ProjectPending = "project-pending.json"
-	ProjectMarker  = "managed-project.json"
-	ProjectPolicy  = "project-policy.json"
-	ProjectVersion = 1
+	MigrationPending = "project-migration.json"
+	ProjectCatalog   = "project-catalog.json"
+	ProjectPending   = "project-pending.json"
+	ProjectMarker    = "managed-project.json"
+	ProjectPolicy    = "project-policy.json"
+	ProjectVersion   = 1
 )
 
 var (
@@ -31,6 +32,7 @@ type Project struct {
 	Request  string `json:"request"`
 	Digest   string `json:"digest"`
 	Archived bool   `json:"archived,omitempty"`
+	Returned bool   `json:"returned,omitempty"` // permanently sealed after returning a workspace
 }
 
 type Catalog struct {
@@ -117,7 +119,7 @@ func (c Catalog) Check(root string) error {
 	ids, names, requests := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, item := range c.Projects {
 		key, err := NewClone(item.Name)
-		if err != nil || key.Name != item.Name || names[key.ID] || !ProjectID(item.ID) || ids[item.ID] || !ValidID(item.Request) || requests[item.Request] {
+		if item.Returned && !item.Archived || err != nil || key.Name != item.Name || names[key.ID] || !ProjectID(item.ID) || ids[item.ID] || !ValidID(item.Request) || requests[item.Request] {
 			return ErrProjectRecovery
 		}
 		names[key.ID], ids[item.ID], requests[item.Request] = true, true, true
@@ -279,14 +281,17 @@ func projectPrivate(profile, root string) ([]string, error) {
 			own = true
 			continue
 		}
-		if id, e := DirectoryID(p.Workspace); e != nil || id != p.DirectoryID {
-			return nil, ErrProjectRecovery
+		if !item.Returned {
+			if id, e := DirectoryID(p.Workspace); e != nil || id != p.DirectoryID {
+				return nil, ErrProjectRecovery
+			}
+			dirs = append(dirs, p.Workspace)
 		}
 		extra, err := StorageCopies(other)
 		if err != nil {
 			return nil, err
 		}
-		dirs = append(dirs, p.Workspace, Transfers(other))
+		dirs = append(dirs, Transfers(other))
 		dirs = append(dirs, extra...)
 	}
 	if Managed(profile) && !own {

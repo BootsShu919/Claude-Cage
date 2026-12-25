@@ -24,6 +24,43 @@ func TestInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Windows without the symlink privilege installs a verified copy.
+	// Probe the fixture before choosing assertions. A failed install must
+	// never silently select the fallback test.
+	probe := filepath.Join(home, "probe")
+	if err := os.Symlink(exe, probe); err != nil {
+		if !symlinkUnsupported(err) {
+			t.Fatal(err)
+		}
+		if te.run("install") != 0 || !strings.Contains(te.out(), "a copy of ") || sha256Of(exe) == "" || sha256Of(link) != sha256Of(exe) {
+			t.Fatalf("copy install: %s", te.out())
+		}
+		if te.run("install") != 0 || !strings.Contains(te.out(), "already linked") || sha256Of(link) != sha256Of(exe) {
+			t.Fatalf("copy reinstall: %s", te.out())
+		}
+		if err = os.WriteFile(link, []byte("previous version"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(te.state.Path(installedCopy), []byte(sha256Of(link)+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if te.run("install") != 0 || !strings.Contains(te.out(), "Replacing "+link) || sha256Of(link) != sha256Of(exe) {
+			t.Fatalf("copy replacement: %s", te.out())
+		}
+		if te.run("uninstall") != 0 || !strings.Contains(te.out(), "Removed "+link) {
+			t.Fatalf("copy uninstall: %s", te.out())
+		}
+		if err = os.WriteFile(link, []byte("other"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if te.run("install") != 1 || te.run("uninstall") != 0 {
+			t.Fatal("foreign file handling")
+		}
+		if b, e := os.ReadFile(link); e != nil || string(b) != "other" {
+			t.Fatal("foreign file changed")
+		}
+		return
+	}
 	if te.run("install") != 0 || !strings.Contains(te.out(), "Linked "+link+" -> "+exe) || !strings.Contains(te.out(), "is not on your PATH") {
 		t.Fatalf("install: %s", te.out())
 	}

@@ -149,7 +149,7 @@ func (d *DesktopGateway) ProjectStatus(ctx context.Context) (ProjectList, error)
 		return ProjectList{}, errProjectChanged
 	}
 	d.Mu.RLock()
-	out := ProjectList{Revision: c.Revision, ConnectionID: d.Generation, Projects: make([]ProjectStatus, len(c.Projects))}
+	out := ProjectList{Revision: c.Revision, ConnectionID: d.Generation, Projects: make([]ProjectStatus, 0, len(c.Projects))}
 	if d.Active != nil {
 		out.Active = d.Active.ProjectID
 	}
@@ -160,10 +160,13 @@ func (d *DesktopGateway) ProjectStatus(ctx context.Context) (ProjectList, error)
 	}
 	var workers sync.WaitGroup
 	queue := make(chan int, len(c.Projects))
-	for i, item := range c.Projects {
-		out.Projects[i] = ProjectStatus{ID: item.ID, Name: item.Name, Archived: item.Archived}
+	for _, item := range c.Projects {
+		if item.Returned {
+			continue
+		}
+		out.Projects = append(out.Projects, ProjectStatus{ID: item.ID, Name: item.Name, Archived: item.Archived})
 		if !item.Archived {
-			queue <- i
+			queue <- len(out.Projects) - 1
 		}
 	}
 	close(queue)
