@@ -49,7 +49,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("label", choices=["p0-1", "p0-2"])
     parser.add_argument("other_marker", type=Path)
+    parser.add_argument("--seconds", type=int, default=1200)
+    parser.add_argument("--pair", help="shared anonymous ID for the two P6 test markers")
     args = parser.parse_args()
+    if not 1 <= args.seconds <= 86400:
+        parser.error("Choose a duration between 1 and 86400 seconds")
+    if args.pair and (len(args.pair) != 16 or any(c not in "0123456789abcdef" for c in args.pair)):
+        parser.error("Use 16 lowercase hex characters for the test pair")
     if not args.other_marker.is_absolute() or args.other_marker.name != "marker":
         parser.error("Supply the guest-absolute path to the other test marker")
     if Path("marker").read_text().strip() != args.label:
@@ -59,12 +65,22 @@ def main():
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path != "/" + args.label:
+            if self.headers.get("Host") != "127.0.0.1:3000" or self.path != "/" + args.label:
                 self.send_error(404)
                 return
             Path("got-page").write_text(str("Firefox/" in self.headers.get("User-Agent", "")))
             body = PAGE.replace(b"LABEL", args.label.encode())
             self.send_response(200)
+            if args.pair:
+                # Only compare this run's short-lived synthetic marker. No
+                # real site data, headers, or cookie values go in the log.
+                key = "cage_probe_" + args.pair + "="
+                values = [s.strip()[len(key):] for s in self.headers.get("Cookie", "").split(";")
+                          if s.strip().startswith(key)]
+                state = "new" if not values else "same" if values == [args.label] else "conflict"
+                with Path("cookie-observations").open("a", encoding="ascii") as f:
+                    print(state, file=f)
+                self.send_header("Set-Cookie", key + args.label + "; HttpOnly; SameSite=Lax; Max-Age=36000; Path=/")
             self.send_header("Content-Type", "text/html")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
@@ -92,6 +108,8 @@ def main():
             pass
 
     with ThreadingHTTPServer(("127.0.0.1", 3000), Handler) as server:
+        if args.pair:
+            Path("pair").write_text(args.pair)
         Path("boot").write_text(Path("/proc/sys/kernel/random/boot_id").read_text().strip())
         Path("other_visible").write_text(str(args.other_marker.exists()))
         Path("tz").write_text(time.tzname[0])
@@ -99,7 +117,9 @@ def main():
         threading.Thread(target=terminal_probe, daemon=True).start()
         print(f"Open http://127.0.0.1:3000/{args.label} in Cage Firefox", flush=True)
         try:
-            for i in range(1200):
+            for i in range(args.seconds):
+                if i % 10 == 0 and args.other_marker.exists():
+                    Path("peer-visible").write_text("unexpected")
                 if Path("finish").exists():
                     break
                 Path("count").write_text(str(i))
