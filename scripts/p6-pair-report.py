@@ -31,6 +31,7 @@ def sample(directory, label):
     if stamp < max((directory / f).stat().st_mtime for f in ("marker", "boot", "pair")):
         raise ValueError("stale marker")
     report = {
+        "probe_running": not (directory / "stopped").exists() and not (directory / "finish").exists(),
         "firefox_received": load("got-page") == "True",
         "no_foreign_marker": bool(cookies) and all(s in ("new", "same") for s in cookies),
         "browser_marker_persisted": len(cookies) >= 2 and cookies[0] == "new" and all(
@@ -82,7 +83,9 @@ def compare(a, b, wait=time.sleep, minutes=0, clock=time.monotonic):
     result["passed"] = all(result.values()) and all(
         v for row in (av, bv) for v in row.values() if isinstance(v, bool)
     )
+    stalled = [name for name, x, y in zip(("A", "B"), before, after) if not y > x >= 0]
     return {**result, "intervals": intervals, "elapsed_seconds": round(now - start, 2),
+            "stalled": stalled,
             "A": av, "B": bv}
 
 

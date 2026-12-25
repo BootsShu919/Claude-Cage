@@ -290,6 +290,33 @@ func TestProjectGatewayExecutable(t *testing.T) {
 		t.Fatal("wrong project account")
 	}
 	call("project-account", map[string]string{"action": "verify", "account_id": first.Account, "browser_id": first.Browser}, nil, 409)
+	// A valid B connection cannot use the host bridges from ordinary mode,
+	// including the live browser profile's own automatic clipboard endpoint.
+	for _, path := range []string{
+		"browser/files/saved", "browser/history", "browser/preferences",
+		"desktop-instances/" + second.Browser + "/clipboard", "proxy/local-configs",
+	} {
+		call(path, nil, nil, 403)
+	}
+	call("browser/clipboard", map[string]string{"text": "discarded test paste"}, nil, 403)
+	call("browser/files/uploads/unused", map[string]string{}, nil, 403)
+	call("desktop-instances/"+second.Browser+"/clipboard", map[string]string{}, nil, 403)
+	// Simulate late requests from A, including a request that would otherwise
+	// reserve the wrong email on B. No identity fields should change.
+	c.ConnectionID = old.ConnectionID
+	for _, path := range []string{"account", "terminals", "project-account", "desktop-instances"} {
+		call(path, nil, nil, 409)
+	}
+	call("project-account", map[string]string{
+		"action": "correct", "previous_email": second.Expected, "email": "late@example.org",
+		"account_id": second.Account, "browser_id": second.Browser,
+	}, nil, 409)
+	c.ConnectionID = other.ConnectionID
+	var unchanged projectAccountView
+	call("project-account", nil, &unchanged, 200)
+	if unchanged != second {
+		t.Fatal("stale request changed the active account")
+	}
 	var view struct {
 		Workspace string `json:"workspace"`
 	}

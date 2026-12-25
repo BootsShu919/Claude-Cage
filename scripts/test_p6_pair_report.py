@@ -50,6 +50,22 @@ class PairReportTest(unittest.TestCase):
         (self.a / "peer-visible").touch()
         self.assertFalse(compare(self.a, self.b, self.advance)["passed"])
 
+    def test_single_stall_and_early_exit(self):
+        def advance_a(_):
+            (self.a / "count").write_text("5")
+
+        stalled = compare(self.a, self.b, advance_a)
+        self.assertEqual(stalled["stalled"], ["B"])
+        self.assertFalse(stalled["passed"])
+        for reason in ("stopped", "finish"):
+            flag = self.b / reason
+            flag.write_text("test")
+            report = compare(self.a, self.b, self.advance)
+            self.assertFalse(report["passed"])
+            self.assertFalse(report["B"]["probe_running"])
+            self.assertTrue(report["A"]["probe_running"])
+            flag.unlink()
+
     def test_unrelated_runs(self):
         for name, value in (("pair", "ffffffffffffffff"), ("boot", (self.a / "boot").read_text())):
             with self.subTest(name=name):

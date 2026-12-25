@@ -431,6 +431,74 @@ func TestProjectIdentityPTYAndBrowserEvents(t *testing.T) {
 	}
 }
 
+// Dispatch and tear down real terminal-manager sessions, substituting a
+// controlled PTY and a synthetic CLI identity. No third-party login is needed.
+func TestProjectIdentityTwoSessionsPerProject(t *testing.T) {
+	a, b := identityPair(t)
+	pa := testProjectMail(t, a, "alpha@example.org")
+	pb := testProjectMail(t, b, "beta@example.org")
+	start := func(s *Server, own, peer projectIdentity) []*terminalSession {
+		t.Helper()
+		t.Cleanup(s.terminals.closeAll)
+		s.claudeAccounts.probe = func(_ context.Context, id string) (claudeGuestSnapshot, error) {
+			if id != own.Account.ID {
+				return claudeGuestSnapshot{}, errProjectChoice
+			}
+			return claudeGuestSnapshot{LoggedIn: true, Email: own.Expected, Organization: "test"}, nil
+		}
+		bound, err := s.verifiedCodeAccount(t.Context(), own.Account.ID, own.Account.ID)
+		if err != nil || bound.Subject == "" {
+			t.Fatal("initial simulated verification", err)
+		}
+		if _, err := s.projectSelection(t.Context(), peer.Account.ID, false); err == nil {
+			t.Fatal("peer selected")
+		}
+		var sessions []*terminalSession
+		for _, requested := range []string{"", own.Account.ID} {
+			selected, err := s.projectSelection(t.Context(), requested, false)
+			if err != nil || selected != bound {
+				t.Fatal("session lost its bound identity", err)
+			}
+			session, err := s.terminals.startSessionWithPTY(nil, own.Project, "claude", selected, nil,
+				func() (terminalPTY, error) { return loginTestPTY{newControlledTerminal(), nil}, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessions = append(sessions, session)
+		}
+		return sessions
+	}
+	left, right := start(a, pa, pb), start(b, pb, pa)
+	check := func(own, peer *Server, sessions []*terminalSession) {
+		t.Helper()
+		for _, session := range sessions {
+			if !session.ownsConversation() || own.terminals.get(session.id) != session || peer.terminals.get(session.id) != nil {
+				t.Fatal("inactive, misrouted or shared terminal")
+			}
+		}
+	}
+	check(a, b, left)
+	check(b, a, right)
+	// The browser may still be signed in after Code expires.
+	a.claudeAccounts.probe = func(context.Context, string) (claudeGuestSnapshot, error) {
+		return claudeGuestSnapshot{}, nil
+	}
+	a.checkProjectCode(t.Context())
+	for _, session := range left {
+		awaitTerminalSignal(t, session.done)
+	}
+	if !a.networkPaused || b.networkPaused || b.terminals.counts().Claude != 2 {
+		t.Fatal("expiration did not stay local")
+	}
+	check(b, a, right)
+	if _, err := a.projectSelection(t.Context(), "", false); err == nil {
+		t.Fatal("new session used expired identity")
+	}
+	if _, err := b.projectSelection(t.Context(), "", false); err != nil {
+		t.Fatal("unaffected project cannot continue", err)
+	}
+}
+
 func TestProjectIdentityConcurrentEnrollment(t *testing.T) {
 	a, b := identityPair(t)
 	type result struct {

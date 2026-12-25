@@ -1,11 +1,28 @@
 """Run inside a fresh, disposable Cage project. See docs/p0-validation.md."""
 import argparse
+import os
+import signal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address
 from pathlib import Path
 import threading
 import time
 from urllib.request import urlopen
+
+
+def peer_exposed(marker):
+    # Only check access to the synthetic marker. Never read, create, truncate
+    # or write it, even when the guest unexpectedly permits access.
+    if marker.exists() or marker.is_symlink():
+        return True
+    for mode in (os.O_RDONLY, os.O_WRONLY):
+        try:
+            fd = os.open(marker, mode | os.O_NONBLOCK | os.O_NOFOLLOW)
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            continue
+        os.close(fd)
+        return True
+    return False
 
 # Only public IP echo services. No host browser, external listener or auth data.
 PAGE = b"""<!doctype html><title>Project LABEL</title><h1>LABEL</h1>
@@ -110,21 +127,36 @@ def main():
     with ThreadingHTTPServer(("127.0.0.1", 3000), Handler) as server:
         if args.pair:
             Path("pair").write_text(args.pair)
+            def stopped(number, frame):
+                raise SystemExit(signal.Signals(number).name)
+
+            for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+                signal.signal(sig, stopped)
         Path("boot").write_text(Path("/proc/sys/kernel/random/boot_id").read_text().strip())
-        Path("other_visible").write_text(str(args.other_marker.exists()))
+        Path("other_visible").write_text(str(peer_exposed(args.other_marker)))
         Path("tz").write_text(time.tzname[0])
         threading.Thread(target=server.serve_forever, daemon=True).start()
         threading.Thread(target=terminal_probe, daemon=True).start()
         print(f"Open http://127.0.0.1:3000/{args.label} in Cage Firefox", flush=True)
+        reason = "timeout"
         try:
             for i in range(args.seconds):
-                if i % 10 == 0 and args.other_marker.exists():
+                if i % 10 == 0 and peer_exposed(args.other_marker):
                     Path("peer-visible").write_text("unexpected")
                 if Path("finish").exists():
+                    reason = "finish"
                     break
                 Path("count").write_text(str(i))
                 time.sleep(1)
+        except SystemExit as e:
+            reason = str(e.code)
+            raise
+        except Exception as e:
+            reason = type(e).__name__
+            raise
         finally:
+            if args.pair:
+                Path("stopped").write_text(reason)
             server.shutdown()
 
 
