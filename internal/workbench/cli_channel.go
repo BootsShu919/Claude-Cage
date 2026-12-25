@@ -365,6 +365,13 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 	if err != nil {
 		return err
 	}
+	project := s.managedProject()
+	if project {
+		if _, err := list.explicitCodeAccount(list.DefaultAccount); err != nil {
+			return nil
+		}
+		accounts = nil
+	}
 	for _, account := range list.Accounts {
 		if account.guestID() != "default" {
 			accounts = append(accounts, account.guestID())
@@ -422,6 +429,9 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 		if workspace == "" || !validCLIUUID(item.CLIID) {
 			continue
 		}
+		if project && !projectGuestConfig(list.DefaultAccount, item.Config) {
+			continue
+		}
 		record := known[item.CLIID]
 		if record != nil && record.CLIID != item.CLIID {
 			continue
@@ -442,6 +452,12 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 		next := *record
 		if newRecord || (next.Launcher == "" && next.Account.ID == "" && item.Config != "") {
 			next.Account, next.AccountLabel = matchDiscoveredAccount(list, item.Config)
+		}
+		if project {
+			pinned, _ := list.explicitCodeAccount(list.DefaultAccount)
+			if !projectHistoryMatches(pinned, &next) {
+				continue
+			}
 		}
 		if a := list.find(next.Account.ID); a != nil {
 			next.AccountLabel = a.Label
@@ -844,7 +860,12 @@ func (s *Server) prepareTerminalConversation(workspace string, selection claudeS
 	if selection.ID == "" && selection.Subject == "" {
 		selection.GuestID = ""
 	}
-	if existing != "" && record.Account == selection {
+	if s.managedProject() {
+		if existing != "" && !projectHistoryMatches(selection, record) {
+			return "", nil, errProjectChoice
+		}
+		record.SwitchPolicy = "wait"
+	} else if existing != "" && record.Account == selection {
 		if a := list.find(selection.ID); a != nil && a.Source == "managed" && a.Status == "changed" && a.guestID() == selection.GuestID {
 			return "", nil, errClaudeNeedsLogin
 		}

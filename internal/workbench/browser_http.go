@@ -13,6 +13,10 @@ import (
 func (s *Server) browser(w http.ResponseWriter, r *http.Request) {
 	action := r.PathValue("action")
 	if r.Method == http.MethodGet {
+		if s.managedProject() {
+			jsonReply(w, map[string]any{"tabs": []string{}, "active": ""})
+			return
+		}
 		action = "tabs"
 	}
 	switch action {

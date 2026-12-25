@@ -370,6 +370,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/input", s.remoteInput)
 	mux.HandleFunc("GET /api/diagnostics", s.diagnosticStatus)
 	mux.HandleFunc("GET /api/diagnostics/export", s.diagnosticExport)
+	mux.HandleFunc("GET /api/project-account", s.projectAccountAPI)
+	mux.HandleFunc("POST /api/project-account", s.projectAccountAPI)
 	mux.HandleFunc("GET /api/claude-accounts", s.listClaudeAccounts)
 	mux.HandleFunc("POST /api/claude-accounts", s.mutateClaudeAccounts)
 	mux.HandleFunc("POST /api/claude-account-browsers", s.newAccountBrowser)

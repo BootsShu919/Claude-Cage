@@ -69,6 +69,12 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 	if !ok {
 		return
 	}
+	if s.managedProject() {
+		if _, err := s.projectSelection(r.Context(), "", false); err != nil {
+			http.Error(w, err.Error(), 409)
+			return
+		}
+	}
 	if view.Paused {
 		if explicitContinue {
 			s.continuePausedTerminal(w, r, view.ID)
@@ -332,6 +338,27 @@ func (s *Server) mobileSessions(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	ready := s.ready && !s.closing
 	s.mu.Unlock()
+	if s.managedProject() {
+		var filtered []mobileSummary
+		p, e := s.projectIdentity()
+		if e != nil {
+			http.Error(w, e.Error(), 409)
+			return
+		}
+		if pinned, e := p.Account.codeSelection(); e == nil {
+			s.mobileCLI.mu.Lock()
+			for _, item := range sessions {
+				if r, e := s.mobileCLI.record(s.profile, item.ID); e == nil && projectHistoryMatches(pinned, r) {
+					filtered = append(filtered, item)
+				}
+			}
+			s.mobileCLI.mu.Unlock()
+		}
+		if filtered == nil {
+			filtered = []mobileSummary{}
+		}
+		sessions = filtered
+	}
 	if !ready || notice != "" {
 		for i := range sessions {
 			sessions[i].Active = false
@@ -417,9 +444,25 @@ func (s *Server) authorizedMobileSession(w http.ResponseWriter, r *http.Request)
 // be reachable to rename, pin, or remove it.
 func (s *Server) authorizedMobileSessionRecord(w http.ResponseWriter, r *http.Request) (mobileSession, bool, bool) {
 	id := r.PathValue("id")
+	project := s.managedProject()
+	var pinned claudeSelection
+	if project {
+		p, err := s.projectIdentity()
+		var e error
+		pinned, e = p.Account.codeSelection()
+		if err != nil || e != nil {
+			http.Error(w, errProjectChoice.Error(), 403)
+			return mobileSession{}, false, false
+		}
+	}
 	m := &s.mobileCLI
 	m.mu.Lock()
 	record, err := m.record(s.profile, id)
+	if project && err == nil && !projectHistoryMatches(pinned, record) {
+		m.mu.Unlock()
+		http.Error(w, errProjectChoice.Error(), 403)
+		return mobileSession{}, false, false
+	}
 	var view mobileSession
 	if err == nil {
 		if record.Deleted {

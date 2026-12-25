@@ -26,7 +26,7 @@ import { installRemoteInput } from "./remote-input";
 import { guestKeys } from "./guest-keys.mjs";
 import { DisplaySizeWarning } from "./display-size-warning";
 import { followDisplaySize, limitDisplayHandshake } from "./remote-display.mjs";
-import { clientStorageKey, isRemoteClient, runtimeSocketURL } from "./client-context.mjs";
+import { assertConnection, clientStorageKey, getClientContext, isRemoteClient, runtimeSocketURL } from "./client-context.mjs";
 import { translate, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 import {
@@ -190,6 +190,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
   }
   async function act(account, action, beside = false, create = false, anchor = null, url) {
     if (lock.current) return;
+    const connection = getClientContext().connection_id;
     const unassigned = account.unassigned;
     lock.current = true;
     account = originalDesktop(account);
@@ -205,6 +206,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         }))
       )
         return;
+      assertConnection(connection);
       setPending(account.id);
       if (unassigned) {
         const registered = await api("/claude-account-browsers", account.id ? { account_id: account.id } : {});
@@ -253,6 +255,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
       }
       const switching = account.running && (action === "start" || action === "browser");
       if (action !== "focus") {
+        assertConnection(connection);
         let job = await api(entry(account.id) + "/" + action, url ? { url } : {});
         // The controller can wake this request as soon as focus is confirmed.
         // Older controllers ignore wait and continue with normal polling.
@@ -260,16 +263,19 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         let delay = switching ? 150 : 500;
         while (job.running) {
           await new Promise((resolve) => setTimeout(resolve, delay));
+          assertConnection(connection);
           delay = Math.min(delay * 2, 500);
           job = await api("/agent/jobs/" + job.id);
         }
         if (job.error || job.canceled) throw new Error(translate(job.error || "操作已取消"));
       }
+      assertConnection(connection);
       // A cold start assigns a new generation. Mount only that display,
       // otherwise the catalog refresh immediately tears down its first stream.
       const coldStart = (action.startsWith("browser") || action === "start") && !account.running;
       if (coldStart) {
         const next = await refresh();
+        assertConnection(connection);
         account = next?.instances?.find(item => item.id === account.id) || account;
       }
       setBrowserWindows(previous => ({ ...previous,
@@ -290,7 +296,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
       if (switching && loading.current) loading.current.refreshAgain = true;
       else if (switching) void refresh(true);
       else if (!coldStart) await refresh();
-      if (action !== "stop") focus(account.id);
+      if (connection === getClientContext().connection_id && action !== "stop") focus(account.id);
       return true;
     } catch (e) {
       notify(e.message);

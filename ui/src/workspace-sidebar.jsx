@@ -265,6 +265,7 @@ export function WorkspaceSidebar({
   onTailscale,
   tailscaleOpen,
   plugins,
+  managed = false,
   onClaudeAccounts,
   claudeAccountsOpen,
   onClaudeWeb,
@@ -400,7 +401,13 @@ export function WorkspaceSidebar({
         </button>
       </div>
       <nav className="sidebar-navigation" aria-label={tr("主导航")}>
-        {ssh && <button className="sidebar-link ssh-navigation" onClick={ssh.open} aria-label={tr("SSH 主机")}><Server size={17} />SSH</button>}
+        {!managed && ssh && <button className="sidebar-link ssh-navigation" onClick={ssh.open} aria-label={tr("SSH 主机")}><Server size={17} />SSH</button>}
+        {managed ? (
+          <button className={`sidebar-link ${desktopOpen ? "selected" : ""}`}
+            onClick={() => browsers.length === 1 ? accountDesktops.selectBrowser(browsers[0]) : onClaudeAccounts()}>
+            <Globe2 size={17} />{tr("浏览器")}
+          </button>
+        ) : <>
         <div className="account-desktop-nav browser-nav">
           {!browsers.length ? <BrowserRow name={tr("浏览器")} selected={false} disabled={blockedBrowser}
             actions={browserActions} onOpen={() => openBrowser()} onClaudeWeb={() => openBrowser(true)} /> :
@@ -447,11 +454,12 @@ export function WorkspaceSidebar({
             )}
           </div>
         )}
+        </>}
         <button className={`sidebar-link ${claudeAccountsOpen ? "selected" : ""}`} onClick={onClaudeAccounts}
           aria-current={claudeAccountsOpen ? "page" : undefined}>
           <UsersRound size={17} />{tr("Claude 账号管理")}
         </button>
-        {(plugins || onTailscale) && (
+        {!managed && (plugins || onTailscale) && (
           <>
             <div className="sidebar-nav-divider" aria-hidden="true" />
             {plugins && <HostPluginsNav open={plugins.open} onOpen={plugins.onOpen} />}

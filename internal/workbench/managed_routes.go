@@ -21,6 +21,12 @@ func managedRoutes(next http.Handler) http.Handler {
 
 func managedAPI(method, path string) bool {
 	switch path {
+	case "/api/claude-accounts", "/api/desktop-instances":
+		return method == http.MethodGet
+	case "/api/project-account":
+		return method == http.MethodGet || method == http.MethodPost
+	case "/api/browser/open-link":
+		return method == http.MethodPost
 	case "/api/proxy/local-configs", "/api/proxy/import-local":
 		return false
 	case "/api/environment/guest-systems":
@@ -33,9 +39,37 @@ func managedAPI(method, path string) bool {
 		"/api/projects/open", "/api/projects/refresh", "/api/environment/storage",
 		"/api/environment/storage/recover", "/api/environment/resources",
 		"/api/terminals", "/api/browser/new", "/api/browser/tabs", "/api/browser/events",
-		"/api/browser/preferences", "/api/vnc", "/api/vnc-credentials", "/api/input",
-		"/api/input/text", "/api/desktop-instances", "/api/claude-accounts", "/api/proxy":
+		"/api/proxy":
 		return true
+	}
+	if path == "/api/cli/sessions" {
+		return method == http.MethodGet
+	}
+	if suffix, ok := strings.CutPrefix(path, "/api/cli/sessions/"); ok {
+		id, action, has := strings.Cut(suffix, "/")
+		if !validCLIUUID(id) {
+			return false
+		}
+		if !has {
+			return method == http.MethodGet
+		}
+		return method == http.MethodPost && (action == "open" || action == "continue" || action == "metadata" || action == "archive" || action == "restore")
+	}
+	if id, ok := strings.CutPrefix(path, "/api/agent/jobs/"); ok {
+		return method == http.MethodGet && id != "" && !strings.Contains(id, "/")
+	}
+	if suffix, ok := strings.CutPrefix(path, "/api/desktop-instances/"); ok {
+		id, action, ok := strings.Cut(suffix, "/")
+		if !ok || !validClaudeID(id) {
+			return false
+		}
+		switch action {
+		case "vnc", "vnc-credentials", "input":
+			return method == http.MethodGet
+		case "browser", "browser-new", "browser-claude", "browser-resume", "resize", "stop":
+			return method == http.MethodPost
+		}
+		return false
 	}
 	for _, prefix := range []string{"/api/desktop-local/", "/api/account/", "/api/terminals/", "/api/proxy/", "/api/safety/"} {
 		if strings.HasPrefix(path, prefix) {

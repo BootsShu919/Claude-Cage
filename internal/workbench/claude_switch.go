@@ -158,6 +158,9 @@ func (s *Server) mobileSessionAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claudeSwitchInput, automatic bool) error {
+	if s.managedProject() {
+		return errProjectChoice
+	}
 	if !s.op.TryLock() {
 		return errTerminalBusy
 	}
@@ -414,6 +417,9 @@ var claudeAccountMonitorInterval = 10 * time.Second
 // /clear keeps the PTY and replaces the CLI session. Follow the session the
 // terminal serves now, not the id captured when the terminal was created.
 func (s *Server) monitorClaudeAccount(terminal *terminalSession) {
+	if s.managedProject() {
+		return
+	}
 	interval := claudeAccountMonitorInterval
 	ctx, cancel := context.WithCancel(s.lifetimeContext())
 	s.activities.Add(1)

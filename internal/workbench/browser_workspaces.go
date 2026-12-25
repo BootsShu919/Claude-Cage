@@ -94,6 +94,7 @@ func (s *Server) writeBrowserEvents(ctx context.Context, w http.ResponseWriter, 
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 16<<10), (1<<20)+16)
 	controller := http.NewResponseController(w)
+	project := s.managedProject()
 	eventName := ""
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
@@ -102,6 +103,11 @@ func (s *Server) writeBrowserEvents(ctx context.Context, w http.ResponseWriter, 
 		line := scanner.Bytes()
 		if bytes.HasPrefix(line, []byte("event: ")) {
 			eventName = string(line[len("event: "):])
+		}
+		// Managed views use their numbered Firefox display. Forward only
+		// the two link notifications, never the default display or clipboard.
+		if project && len(line) != 0 && eventName != "account-browser" && eventName != "browser-link" {
+			continue
 		}
 		// Named notifications retain their own payload and sequence. Only
 		// ordinary message events contain a browser state snapshot.

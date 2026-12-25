@@ -2,7 +2,7 @@
 # Use a private toolchain for P0. No installer, system PATH change or user profile launch.
 [CmdletBinding()]
 param(
-    [ValidateSet('Check', 'Build', 'Test', 'Controllers', 'Projects', 'Gateway', 'Egress', 'OfflineVM')]
+    [ValidateSet('Check', 'Build', 'Test', 'Controllers', 'Projects', 'Gateway', 'Egress', 'Identity', 'OfflineVM')]
     [string]$Action = 'Check',
     [string]$Lab = (Join-Path $PSScriptRoot '..\..\.p0')
 )
@@ -53,6 +53,10 @@ try {
         $previous['CAGE_P2_TEST_EXE'] = $env:CAGE_P2_TEST_EXE
         $env:CAGE_P2_TEST_EXE = $exe
         go test -count=1 -v -run '^TestProjectGateway' ./internal/workbench
+    }
+    if ($Action -eq 'Identity') {
+        node --test ui/src/project-account-state.test.mjs
+        go test -p 2 -count=5 -v -run '^TestProjectIdentity' ./internal/workbench
     }
     if ($Action -eq 'Egress') {
         go test -p 2 -count=5 -v -run '^Test(ProjectExit|ProjectWatchdog|PersistentExit|PublicIPv4)' ./internal/projectenv ./internal/projectexit ./internal/cage ./internal/workbench

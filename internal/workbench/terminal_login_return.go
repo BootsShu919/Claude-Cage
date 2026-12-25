@@ -143,14 +143,33 @@ func (s *Server) trackTerminalLogin(t *terminalSession, raw, guest, account, bro
 		}
 		check, finish := context.WithTimeout(ctx, 20*time.Second)
 		defer finish()
-		status, err := s.probeCodeLogin(check, guest, account)
-		if err != nil || status.subject() == "" {
-			return
-		}
-		if account != "" {
-			current, err := s.accountForRoute(account)
-			if err != nil || current.subject() != "" && current.subject() != status.subject() {
+		if s.managedProject() {
+			if s.lockCompletion(check) != nil {
 				return
+			}
+			defer s.op.Unlock()
+			p, e := s.projectIdentity()
+			if e != nil || s.terminals.get(t.id) != t || !t.ownsConversation() ||
+				p.Account.ID != account || p.Account.BrowserInstanceID != browser || p.Account.guestID() != guest || p.Subject == "" {
+				return
+			}
+			status, e := s.probeCodeLogin(check, guest, account)
+			if e != nil || s.terminals.get(t.id) != t || !t.ownsConversation() || check.Err() != nil {
+				return
+			}
+			if _, e = s.observeProjectCode(check, guest, account, status); e != nil {
+				return
+			}
+		} else {
+			status, err := s.probeCodeLogin(check, guest, account)
+			if err != nil || status.subject() == "" {
+				return
+			}
+			if account != "" {
+				current, err := s.accountForRoute(account)
+				if err != nil || current.subject() != "" && current.subject() != status.subject() {
+					return
+				}
 			}
 		}
 		t.mu.Lock()

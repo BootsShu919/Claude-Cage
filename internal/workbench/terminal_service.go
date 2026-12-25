@@ -34,6 +34,7 @@ var (
 // dismissOnExit is read after the process exits normally; when it reports
 // true the ended session is removed instead of staying listed.
 type terminalRequest struct {
+	projectLogin      *projectLogin
 	browserInstanceID string
 	sessionEnvID      string
 	observeProgram    bool
@@ -91,6 +92,7 @@ func (m *terminalManager) startReplacing(input terminalRequest, cmd *exec.Cmd, w
 		title = "Claude 账号登录"
 	}
 	session := newTerminalSession(file)
+	session.projectLogin = input.projectLogin
 	session.envID = input.sessionEnvID
 	if input.observeProgram {
 		session.programStatus.id = session.envID
@@ -124,7 +126,15 @@ func (m *terminalManager) startReplacing(input terminalRequest, cmd *exec.Cmd, w
 	m.workers.Add(1)
 	go func() {
 		defer m.workers.Done()
-		session.run()
+		if ticket := session.projectLogin; ticket != nil {
+			ctx, cancel := context.WithDeadline(ticket.epoch, ticket.expires)
+			stop := context.AfterFunc(ctx, func() { session.requestStop() })
+			session.run()
+			stop()
+			cancel()
+		} else {
+			session.run()
+		}
 		m.exits.Add(1)
 		if finished != nil {
 			finished(session)
@@ -503,7 +513,7 @@ func (s *Server) createTerminal(input terminalRequest) (*terminalSession, error)
 			return nil, err
 		}
 	}
-	if input.Kind == "claude" && input.sharedID == "" {
+	if !s.managedProject() && input.Kind == "claude" && input.sharedID == "" {
 		s.mu.Lock()
 		launcher := claudeTerminalCommand(s.preferences)
 		s.mu.Unlock()
@@ -536,6 +546,29 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 	if input.LoginProxyNode != nil && (input.Kind != "claude-login" || input.ClaudeAccountID != "" || *input.LoginProxyNode != "") {
 		return nil, errUnsupportedAccountNetwork
 	}
+	var pinned claudeSelection
+	project := s.managedProject()
+	if project && (input.Kind == "claude" || input.Kind == "claude-login") {
+		s.mu.Lock()
+		official := claudeTerminalCommand(s.preferences) == "claude"
+		s.mu.Unlock()
+		if !official || input.AutoHandoff != nil && *input.AutoHandoff || input.LoginProxyNode != nil || input.loginDraft != nil || input.afterLogin != nil {
+			return nil, errProjectChoice
+		}
+		var e error
+		login := input.Kind == "claude-login"
+		pinned, e = s.projectSelection(s.lifetimeContext(), input.ClaudeAccountID, login)
+		if e != nil {
+			return nil, e
+		}
+		input.ClaudeAccountID = pinned.ID
+		if !login {
+			off := false
+			input.AutoHandoff = &off
+		}
+	} else if project && input.sharedID != "" {
+		return nil, errProjectChoice
+	}
 	var sharedRecord *mobileRecord
 	if input.sharedID != "" {
 		s.mobileCLI.mu.Lock()
@@ -543,6 +576,9 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 		s.mobileCLI.mu.Unlock()
 		if err != nil {
 			return nil, err
+		}
+		if project && !projectHistoryMatches(pinned, record) {
+			return nil, errProjectChoice
 		}
 		sharedRecord = record
 		if record.Switch != nil && record.Switch.Phase == "preparing" {
@@ -644,7 +680,9 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 	var finished func(*terminalSession)
 	if managed {
 		login := input.Kind == "claude-login"
-		if input.loginDraft != nil {
+		if project {
+			selection = pinned
+		} else if input.loginDraft != nil {
 			selection = *input.loginDraft
 		} else if sharedRecord != nil && sharedRecord.Terminal {
 			selection = sharedRecord.Account
@@ -692,13 +730,27 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 					}
 				}
 				if input.loginDraft == nil {
-					finished = s.finishAccountLogin
+					if project {
+						epoch, ok := s.account.access()
+						if !ok {
+							return nil, errClaudeAccessLost
+						}
+						p, e := s.projectIdentity()
+						if e != nil || p.Account.ID != selection.ID || p.Account.BrowserInstanceID != input.browserInstanceID {
+							return nil, errProjectChoice
+						}
+						input.projectLogin = &projectLogin{project: p.Project, account: p.Account.ID, browser: input.browserInstanceID, epoch: epoch, expires: time.Now().Add(10 * time.Minute)}
+						input.sessionEnvID = randomToken()[:32]
+						finished = s.finishProjectLogin
+					} else {
+						finished = s.finishAccountLogin
+					}
 				}
 			}
 		}
 	}
 	ordinaryShell := !managed && !componentUpdate
-	if ordinaryShell {
+	if ordinaryShell && !project {
 		finished = func(*terminalSession) { s.refreshShellLoginWatch() }
 	}
 	var conversation *mobileRecord
@@ -729,7 +781,7 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 	if input.requestContext != nil {
 		s.account.mu.Unlock()
 	}
-	if err == nil && ordinaryShell {
+	if err == nil && ordinaryShell && !project {
 		s.refreshShellLoginWatch()
 	}
 	if err == nil && conversation != nil {

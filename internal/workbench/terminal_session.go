@@ -27,6 +27,7 @@ type terminalPTY interface {
 // hostStarted records launch provenance. hostInput is cleared when the host
 // terminal detaches, so it cannot identify the launcher afterwards.
 type terminalSession struct {
+	projectLogin          *projectLogin
 	programStatus         terminalProgramStatus
 	backgroundLogin       bool
 	mu                    sync.Mutex

@@ -26,6 +26,11 @@ func ExitLease(root string) (*os.File, error) {
 	return poolLease(filepath.Join(root, "project-exits.lock"), true)
 }
 
+// IdentityLease serializes email reservations independently of VM starts.
+func IdentityLease(root string) (*os.File, error) {
+	return poolLease(filepath.Join(root, "project-accounts.lock"), true)
+}
+
 func poolLease(path string, exclusive bool) (*os.File, error) {
 	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
 		return nil, ErrProjectRecovery

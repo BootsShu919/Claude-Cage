@@ -34,6 +34,22 @@ func (s *Server) startMonitors() {
 		return
 	}
 	ctx := s.lifetimeContextLocked()
+	if s.managedProject() {
+		s.monitors.Add(1)
+		go func() {
+			defer s.monitors.Done()
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					s.checkProjectCode(ctx)
+				}
+			}
+		}()
+	}
 	s.monitors.Add(7)
 	s.mu.Unlock()
 	go func() {

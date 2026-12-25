@@ -21,9 +21,24 @@ func (s *Server) verifiedCodeAccount(ctx context.Context, guest, routeID string)
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	stop := context.AfterFunc(epoch, cancel)
 	defer func() { stop(); cancel() }()
+	if s.managedProject() {
+		p, err := s.projectIdentity()
+		if err != nil {
+			return empty, err
+		}
+		if p.Confirmed.IsZero() || routeID != p.Account.ID || guest != p.Account.guestID() {
+			return empty, errProjectChoice
+		}
+	}
 	reading, err := s.probeCodeLogin(ctx, guest, routeID)
 	if err != nil {
 		return empty, err
+	}
+	if s.managedProject() {
+		if login, ok := ctx.Value(projectLoginKey{}).(*terminalSession); ok && !s.validProjectLogin(login) {
+			return empty, errProjectChoice
+		}
+		return s.observeProjectCode(ctx, guest, routeID, reading)
 	}
 	if reading.subject() == "" {
 		return empty, errors.New("Claude 尚未确认订阅身份")

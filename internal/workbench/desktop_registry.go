@@ -620,6 +620,9 @@ func (s *Server) readDesktopInspection(ctx context.Context, probe string) (map[s
 // A catalog refresh follows every account change. Don't block a new terminal
 // on its SSH round trip. Only reconcile observations of the same registry.
 func (s *Server) refreshDesktopCatalog(ctx context.Context, loginEvent bool) (map[string]desktopObservation, error) {
+	if s.managedProject() {
+		return s.inspectDesktops(ctx)
+	}
 	for {
 		revision := s.desktopCatalogRevision.Load()
 		observed, err := s.inspectDesktops(ctx)

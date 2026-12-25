@@ -162,8 +162,8 @@ func TestProjectGatewayExecutable(t *testing.T) {
 		}
 		return l
 	}
-	first := list()
-	if first.Projects[0].ServiceRunning || first.Projects[1].ServiceRunning {
+	initial := list()
+	if initial.Projects[0].ServiceRunning || initial.Projects[1].ServiceRunning {
 		t.Fatal("list launched children")
 	}
 	selectProject := func(id string, discard bool) dc.ClientContext {
@@ -208,6 +208,30 @@ func TestProjectGatewayExecutable(t *testing.T) {
 	}
 	old := selectProject(a, false)
 	createAccount("Test-A")
+	type projectAccountView struct {
+		Expected string `json:"expected"`
+		Account  string `json:"account_id"`
+		Browser  string `json:"browser_id"`
+		Bound    bool   `json:"bound"`
+	}
+	var first, retry, second projectAccountView
+	call("project-account", map[string]string{"action": "register", "email": "Test-A@example.org"}, &first, 200)
+	call("project-account", map[string]string{"action": "register", "email": "test-a@example.org"}, &retry, 200)
+	if first != retry || first.Expected != "test-a@example.org" || first.Bound || !validClaudeID(first.Account) || !validClaudeID(first.Browser) {
+		t.Fatal("unstable pending account")
+	}
+	call("project-account", map[string]string{"action": "register", "email": "test-b@example.org"}, nil, 409)
+	call("claude-accounts", map[string]string{"action": "delete", "id": first.Account}, nil, 403)
+	call("claude-account-browsers", map[string]string{"account_id": first.Account}, nil, 403)
+	call("desktop-instances/"+first.Browser+"/start", map[string]string{}, nil, 403)
+	var displays struct {
+		Instances []desktopEntry `json:"instances"`
+	}
+	call("desktop-instances", nil, &displays, 200)
+	if len(displays.Instances) != 1 || displays.Instances[0].ID != first.Browser || !displays.Instances[0].BrowserProfile {
+		t.Fatal("sole Firefox not exposed before login")
+	}
+	call("project-account", map[string]string{"action": "confirm", "account_id": first.Account, "browser_id": first.Browser, "email": first.Expected}, nil, 409)
 	var proxy struct {
 		Exit *projectExitView `json:"project_exit"`
 	}
@@ -231,6 +255,12 @@ func TestProjectGatewayExecutable(t *testing.T) {
 	}
 	other := selectProject(b, false)
 	createAccount("Test-B")
+	call("project-account", map[string]string{"action": "register", "email": "TEST-A@example.org"}, nil, 409)
+	call("project-account", map[string]string{"action": "register", "email": "test-b@example.org"}, &second, 200)
+	if first.Account == second.Account || first.Browser == second.Browser || second.Bound {
+		t.Fatal("wrong project account")
+	}
+	call("project-account", map[string]string{"action": "verify", "account_id": first.Account, "browser_id": first.Browser}, nil, 409)
 	var view struct {
 		Workspace string `json:"workspace"`
 	}

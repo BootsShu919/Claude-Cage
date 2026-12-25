@@ -36,7 +36,7 @@ import {
   supersedeDialog,
 } from "./workbench-dialog-state.mjs";
 import { api, native, nativeAvailable } from "./api";
-import { clientKeyboard, clientStorageKey, getClientContext, isRemoteClient, runtimeURL, runtimeSocketURL } from "./client-context.mjs";
+import { assertConnection, clientKeyboard, clientStorageKey, getClientContext, isRemoteClient, runtimeURL, runtimeSocketURL } from "./client-context.mjs";
 import { shareClipboard } from "./shared-clipboard.mjs";
 import { RemoteView, TerminalView, Modal } from "./views";
 import { BrowserFavorites } from "./browser-favorites";
@@ -79,6 +79,7 @@ import {
   workbenchYieldsClipboard,
 } from "./account-desktop-state.mjs";
 import { ClaudeDesktop } from "./claude-desktop";
+import { ProjectAccount } from "./project-account";
 import { ClaudeAccountsPanel, useClaudeAccounts } from "./claude-accounts";
 import { AccountProvider, AccountGate, useAccount } from "./account";
 import { LoginReturn } from "./login-return";
@@ -819,12 +820,16 @@ function App() {
   };
   const showBrowserLink = async (path, body) => {
     setTailnetLogin(null);
+    const connection = getClientContext().connection_id;
     const result = await action(path, body);
+    if (connection !== getClientContext().connection_id) return;
     if (result?.desktop_instance_id) return focusBrowserLink(result);
   };
   const focusBrowserLink = async result => {
+    const connection = getClientContext().connection_id;
     const desktops = notificationViewRef.current.accountDesktops;
     const catalog = await desktops.refresh(true);
+    if (connection !== getClientContext().connection_id) return;
     const entry = catalog?.instances?.find(item => item.id === result.desktop_instance_id && item.browser_profile);
     const view = notificationViewRef.current;
     const source = result.login_request && view.tabs.find(tab => tab.sessionId === result.terminal_id);
@@ -871,7 +876,9 @@ function App() {
       id: result.id, kind: "web", login: true, incognito: Boolean(result.incognito), title: "账号授权",
     });
   };
-  const openBrowser = () => accountDesktops.selectBrowser({ unassigned: true, id: "" });
+  const openBrowser = () => currentClient.project_id
+    ? setManagementPage("claude-accounts")
+    : accountDesktops.selectBrowser({ unassigned: true, id: "" });
   const newTerminal = (path, origin) => {
     if (!path) { setProjectDialog({}); return; }
     setTerminalChoice((previous) =>
@@ -900,10 +907,11 @@ function App() {
   };
   const showAccountLogin = async (result, origin) => {
     const id = result.browser_instance_id;
+    const connection = getClientContext().connection_id;
     const pending = { id, session: result.id, origin };
     loginReturn.current = pending;
     const catalog = await accountDesktops.refresh(true);
-    if (loginReturn.current !== pending) return;
+    if (loginReturn.current !== pending || connection !== getClientContext().connection_id) return;
     const entry = catalog?.instances?.find(item => item.id === id);
     if (entry) await accountDesktops.act(entry, "focus");
   };
@@ -944,10 +952,12 @@ function App() {
   const cancelAccountLogin = () => api("/terminals/" + enrollmentID, undefined, "DELETE");
   const authorizeAccount = async (id, browserProfile = false) => {
     browserDismissed.current = false;
+    const connection = getClientContext().connection_id;
     const result = await api("/terminals", {
       kind: "claude-login", background_login: true,
       ...(id && { claude_account_id: id }),
     });
+    assertConnection(connection);
     terminalListRevision.current++;
     accountLogin.current = result.id;
     loginAccount.current = result.claude_account_id || id || "";
@@ -1035,7 +1045,7 @@ function App() {
     newTerminal(contentWorkspace, event?.currentTarget?.tagName === "BUTTON"
       ? menuAnchor(event) : { anchor: terminalTrigger.current });
   const terminalMenuAt = (location) => terminalChoice?.anchor?.dataset.terminalLocation === location && (
-    <TerminalMenu choice={terminalChoice} busy={busy} profiles={claudeProfiles}
+    <TerminalMenu managed={!!currentClient.project_id} choice={terminalChoice} busy={busy} profiles={claudeProfiles}
       atLimit={liveTerminalCount(tabs) + (enrollmentID ? 1 : 0) >= TERMINAL_LIMIT}
       usesOfficialCLI={(settings?.claude_terminal_command?.trim() || "claude") === "claude"}
       onClose={() => setTerminalChoice(null)}
@@ -1557,17 +1567,21 @@ function App() {
   }, [status?.ready, clipboardConnection]);
   useEffect(() => {
     if (!status?.ready) return;
+    const connection = currentClient.connection_id;
     const stream = new EventSource(runtimeURL("/browser/events"));
     stream.addEventListener("clipboard", (event) => {
       remote.current?.receiveCopy?.(JSON.parse(event.data));
     });
     stream.addEventListener("browser-link", event => {
+      if (connection !== getClientContext().connection_id) return;
       void showBrowserLink("/browser/open-link", { id: JSON.parse(event.data).id });
     });
     stream.addEventListener("account-browser", async event => {
+      if (connection !== getClientContext().connection_id) return;
       const { id } = JSON.parse(event.data);
       const desktops = notificationViewRef.current.accountDesktops;
       const catalog = await desktops.refresh(true);
+      if (connection !== getClientContext().connection_id) return;
       const entry = catalog?.instances?.find(item => item.id === id && item.browser_profile);
       if (entry) await desktops.act(entry, entry.running ? "focus" : "browser");
     });
@@ -1657,7 +1671,7 @@ function App() {
       browserStreamReady.current = false;
       stream.close();
     };
-  }, [status?.ready]);
+  }, [status?.ready, currentClient.connection_id]);
   useEffect(() => {
     document.title =
       (current?.title && current.title !== "新标签页"
@@ -2316,6 +2330,7 @@ function App() {
         {!sidebarCollapsed && (
           <>
           <WorkspaceSidebar
+            managed={!!currentClient.project_id}
             onClaudeAccounts={() => setManagementPage("claude-accounts")}
             claudeAccountsOpen={managementPage === "claude-accounts"}
             tailscaleOpen={managementPage === "tailscale"}
@@ -2473,7 +2488,12 @@ function App() {
                   }}
                   onConfirm={confirm} onInstall={async () => {
                     await action("/tailscale/install", {});
-                  }} /> : <ClaudeAccountsPanel accountBrowsers={status.account_desktops_supported} store={claudeProfiles} tabs={tabs} onConfirm={confirm}
+                  }} /> : currentClient.project_id ? (
+                  <ProjectAccount key={currentClient.connection_id} ready={status.ready} busy={busy || storageRecovery}
+                    paused={status.network_paused} onSafety={() => setSafetyOpen(true)}
+                    login={authorizeAccount} enrollmentID={enrollmentID} cancelLogin={cancelAccountLogin}
+                    focus={focusBrowserLink} open={openBrowserPage} refresh={claudeProfiles.load} />
+                ) : <ClaudeAccountsPanel accountBrowsers={status.account_desktops_supported} store={claudeProfiles} tabs={tabs} onConfirm={confirm}
                   running={status.vm_running} environmentBusy={busy || storageRecovery}
                   returnToLogin={enrollmentWindow && (() => accountDesktops.act(enrollmentWindow, "focus"))}
                   loginInBrowser={entry => accountDesktops.act(entry, "browser-claude")}

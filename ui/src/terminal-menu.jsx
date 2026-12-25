@@ -17,7 +17,7 @@ import {
   terminalWorktreeRequest,
 } from "./terminal-menu-state.mjs";
 
-export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOfficialCLI, onClose, onSelect }) {
+export function TerminalMenu({ managed = false, choice, busy, atLimit = false, profiles, usesOfficialCLI, onClose, onSelect }) {
   const tr = useTranslation();
   const accounts = useMemo(() => profiles.accounts?.filter(profile => !profile.browser_profile || profile.email) ?? null, [profiles.accounts]);
   const menu = useRef(null);
@@ -132,7 +132,7 @@ export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOffi
       : "目前没有同组备用账号。在账号管理中设置接续分组并启用备用账号后生效。";
     return createPortal(<div ref={menu} id="terminal-create-menu" className="terminal-create-menu terminal-create-form"
       role="group" aria-label={tr("新建 Claude Code 终端")}>
-      <label>{tr("启动账号")}
+      {!managed && <><label>{tr("启动账号")}
         <InlineSelect aria-label={tr("启动账号")} value={account} disabled={busy} onValueChange={selectAccount}>
           {!account && <option value="" disabled>{tr("选择账号")}</option>}
           <option value="auto" disabled={autoDisabled}>{tr("自动选择账号")}</option>
@@ -144,7 +144,7 @@ export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOffi
       </label>
       <label className="check-line"><input type="checkbox" checked={handoff} disabled={busy}
         onChange={e => { manualHandoff.current = true; setHandoff(e.target.checked); }} />{tr("额度用尽后自动接续")}</label>
-      {handoff && <small>{tr(handoffNote)}</small>}
+      {handoff && <small>{tr(handoffNote)}</small>}</>}
       <label className="check-line"><input type="checkbox" checked={worktree} disabled={busy}
         onChange={e => setWorktree(e.target.checked)} />{tr("在独立 Git 工作树中启动")}</label>
       {worktree && <>
@@ -156,8 +156,8 @@ export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOffi
         {worktreeError && <small role="alert">{tr("名称只能包含字母、数字、- 和 _，以字母或数字开头，最多 64 个字符，且不能全为数字")}</small>}
         <small id="terminal-worktree-note">{tr("工作树位于项目的 .claude/worktrees/<名称>，分支为 worktree-<名称>。项目需是 Git 仓库根目录；项目组的附加文件夹仍使用原目录。归档或删除会话不会删除工作树文件或分支。")}</small>
       </>}
-      <button className="primary" disabled={busy || !account || (autoDisabled && account === "auto") || worktreeError}
-        onClick={() => onSelect("claude", account, handoff, terminalWorktreeRequest(worktree, worktreeName))}>{tr("创建 Claude Code 终端")}</button>
+      <button className="primary" disabled={busy || (!managed && (!account || (autoDisabled && account === "auto"))) || worktreeError}
+        onClick={() => onSelect("claude", managed ? "" : account, managed ? false : handoff, terminalWorktreeRequest(worktree, worktreeName))}>{tr("创建 Claude Code 终端")}</button>
     </div>, document.body);
   }
   return createPortal(

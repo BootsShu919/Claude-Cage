@@ -34,6 +34,15 @@ type claudeSchedulingUpdate = controlapi.ClaudeSchedulingUpdate
 type claudeAccountInput = controlapi.ClaudeAccountInput
 
 func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
+	if s.managedProject() {
+		list, err := s.cliAccountRoster()
+		if err != nil {
+			requestError(w, err)
+			return
+		}
+		jsonReply(w, map[string]any{"accounts": list.Accounts, "default_account": list.DefaultAccount, "scheduling": list.Scheduling, "detection_status": "project"})
+		return
+	}
 	if r.URL.Query().Get("panel") == "visible" {
 		m := &s.claudeAccounts
 		m.mu.Lock()

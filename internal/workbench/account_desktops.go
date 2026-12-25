@@ -112,6 +112,12 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	if s.managedProject() {
+		if a := list.displayOwner(id); a == nil || !a.hasBrowser() || a.BrowserInstanceID != id || action == "start" || action == "clipboard" || claudeAuthorizationURL(page) {
+			http.Error(w, errProjectChoice.Error(), http.StatusForbidden)
+			return
+		}
+	}
 	if action == "start" && id == list.UnboundBrowser {
 		http.NotFound(w, r)
 		return
@@ -337,7 +343,7 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 			prefs := s.preferences
 			s.mu.Unlock()
 			engine := "firefox"
-			if prefs.BrowserEngine == "chrome" && s.chromeAvailable(parent) {
+			if !s.managedProject() && prefs.BrowserEngine == "chrome" && s.chromeAvailable(parent) {
 				engine = "chrome"
 			}
 			// Settings travel on stdin, separately from the keyring secret. Active

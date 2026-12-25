@@ -184,6 +184,10 @@ func (list *claudeAccountList) undismissDefault(subject string) {
 }
 
 func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
+	if s.managedProject() {
+		p, err := s.projectIdentity()
+		return p.roster(), err
+	}
 	list := claudeAccountList{Accounts: []claudeAccount{}, Scheduling: (claudeScheduling{}).defaults()}
 	data, err := os.ReadFile(filepath.Join(s.profile, "claude-accounts.json"))
 	if os.IsNotExist(err) {
@@ -293,6 +297,9 @@ func (list *claudeAccountList) assignNumbers() error {
 }
 
 func (s *Server) saveClaudeAccounts(list claudeAccountList) error {
+	if s.managedProject() {
+		return errProjectChoice
+	}
 	if s.claudeAccounts.migrating.Load() {
 		return errors.New("正在迁移设备，请完成后再修改账号")
 	}
@@ -526,6 +533,9 @@ func (a *claudeAccount) codeSelection() (claudeSelection, error) {
 }
 
 func (s *Server) selectClaudeAccount(requestedID string, login bool, workspace string) (claudeSelection, error) {
+	if s.managedProject() {
+		return s.projectSelection(s.lifetimeContext(), requestedID, login)
+	}
 	var empty claudeSelection
 	m := &s.claudeAccounts
 	m.mu.Lock()

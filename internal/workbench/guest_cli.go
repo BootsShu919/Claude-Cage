@@ -61,6 +61,12 @@ func (s *Server) guestCLI(ctx context.Context, req guestCLIRequest, reply *guest
 	if err != nil {
 		return nil, err
 	}
+	if s.managedProject() {
+		command, verb := cliWords(in.Args)
+		if in.Action == "use-account" || in.Action == "rename-account" || reply.Login || command == "auth" && (verb == "login" || verb == "logout") {
+			return nil, errProjectChoice
+		}
+	}
 	switch in.Action {
 	case "accounts":
 		list, e := s.cliAccountRoster()
@@ -90,7 +96,15 @@ func (s *Server) guestCLI(ctx context.Context, req guestCLIRequest, reply *guest
 	}
 	var account claudeSelection
 	explicit := in.Action == "run-by-name" || in.Account != ""
-	if explicit {
+	if s.managedProject() {
+		account, err = s.projectSelection(ctx, "", false)
+		if err == nil && explicit {
+			selected, e := s.explicitCLIAccount(in)
+			if e != nil || selected != account {
+				return nil, errProjectChoice
+			}
+		}
+	} else if explicit {
 		account, err = s.explicitCLIAccount(in)
 	} else if !cliInfo(in.Args) {
 		account, err = s.hostCLIHistoryAccount(ctx, in.Args, t.workspace, req.Cwd)
@@ -171,7 +185,7 @@ func (s *Server) terminalLoginOwner(t *terminalSession, display string) (string,
 	if owner != nil {
 		return owner.account, owner.profile, nil
 	}
-	if display != "" {
+	if s.managedProject() || display != "" {
 		return "", "", errAccountBrowserIdentity
 	}
 	if account != "" || profile != "" {

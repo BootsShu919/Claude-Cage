@@ -42,6 +42,16 @@ func (s *Server) firstBrowser(list *claudeAccountList) (id string, changed bool,
 // The caller holds the operation lock through delivery. Account-specific
 // links never fall back to another owner's profile.
 func (s *Server) browserForLink(accountID string) (claudeAccount, error) {
+	if s.managedProject() {
+		p, err := s.projectIdentity()
+		if err != nil {
+			return claudeAccount{}, err
+		}
+		if p.Account.ID == "" || accountID != "" && accountID != p.Account.ID && accountID != p.Account.BrowserInstanceID {
+			return claudeAccount{}, errProjectChoice
+		}
+		return p.Account, nil
+	}
 	if accountID != "" {
 		a, err := s.accountForRoute(accountID)
 		if err != nil || a.hasBrowser() {
@@ -93,6 +103,14 @@ func (s *Server) openBrowserLink(ctx context.Context, link browserLink) ([]byte,
 	if interactive {
 		link.origin = s.terminals.loginSource(link.Terminal)
 	}
+	if s.managedProject() {
+		if link.DesktopPID != 0 || claudeAuthorizationURL(link.URL) && link.origin == nil {
+			return nil, errProjectChoice
+		}
+		if link.origin != nil && (s.terminals.get(link.origin.id) != link.origin || link.origin.kind == "claude-login" && !s.validProjectLogin(link.origin)) {
+			return nil, errProjectChoice
+		}
+	}
 	account := link.Account
 	var profile string
 	if fromTerminal {
@@ -114,6 +132,9 @@ func (s *Server) openBrowserLink(ctx context.Context, link browserLink) ([]byte,
 	a, err := s.browserForLink(account)
 	if err != nil {
 		return nil, err
+	}
+	if s.managedProject() && fromTerminal && (account != a.ID || profile != a.guestID() || link.Account != "" && link.Account != a.BrowserInstanceID) {
+		return nil, errProjectChoice
 	}
 	if interactive && link.Account != "" && link.Account != a.BrowserInstanceID {
 		return nil, errAccountBrowserIdentity
