@@ -2,7 +2,7 @@
 # Use a private toolchain for P0. No installer, system PATH change or user profile launch.
 [CmdletBinding()]
 param(
-    [ValidateSet('Check', 'Build', 'Test', 'Controllers', 'Projects', 'Gateway', 'Egress', 'Identity', 'OfflineVM')]
+    [ValidateSet('Check', 'Build', 'Test', 'Controllers', 'Projects', 'Gateway', 'Egress', 'Identity', 'Tree', 'OfflineVM')]
     [string]$Action = 'Check',
     [string]$Lab = (Join-Path $PSScriptRoot '..\..\.p0')
 )
@@ -47,6 +47,27 @@ try {
     uv --version
     node --version
     npm.cmd --version
+    if ($Action -eq 'Tree') {
+        # Disposable browser context and synthetic gateway. No installed Cage profile or VM.
+        $module = Join-Path $labRoot 'p5-ui\node_modules\playwright-core'
+        $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+        foreach ($key in 'CAGE_PLAYWRIGHT_MODULE','CAGE_TEST_BROWSER','CAGE_TEST_BROWSER_PATH','CAGE_P5_SCREENSHOT') {
+            $previous[$key] = [Environment]::GetEnvironmentVariable($key)
+        }
+        $env:CAGE_PLAYWRIGHT_MODULE = $env:CAGE_PLAYWRIGHT_MODULE ?? $module
+        $env:CAGE_TEST_BROWSER_PATH = $env:CAGE_TEST_BROWSER_PATH ?? $edge
+        $env:CAGE_TEST_BROWSER = 'chromium'
+        $env:CAGE_P5_SCREENSHOT = Join-Path $labRoot 'p5-ui.png'
+        if (!(Test-Path -LiteralPath $env:CAGE_PLAYWRIGHT_MODULE) -or !(Test-Path -LiteralPath $env:CAGE_TEST_BROWSER_PATH)) {
+            throw 'Install the private browser test dependencies described in docs/p5-project-tree.md.'
+        }
+        node --test ui/src/project-tree-state.test.mjs
+        go test -count=1 -run '^TestProjectTree' ./internal/workbench
+        dotnet build desktop/windows/Cage.Windows.csproj -p:RestoreLockedMode=true -p:NuGetAudit=false -o "$labRoot\p5-win"
+        Push-Location ui
+        try { node scripts/project-tree-smoke.mjs }
+        finally { Pop-Location }
+    }
     if ($Action -eq 'Gateway') {
         $exe = Join-Path $labRoot 'build/cage.exe'
         if (!(Test-Path -LiteralPath $exe)) { throw 'Run -Action Build first.' }

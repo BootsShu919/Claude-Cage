@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Mic, MicOff, Volume2, VolumeX } from "lucide-react";
+import { clientStorageKey } from "./client-context.mjs";
 import { AudioOutput } from "./audio-output";
 import { useWindowVisibility } from "./window-visibility";
 import { AudioInput } from "./audio-input";
@@ -7,7 +8,7 @@ import { useTranslation } from "./interface-language.mjs";
 
 function savedAudio() {
   try {
-    const value = JSON.parse(localStorage.getItem("cage.audio") || "{}");
+    const value = JSON.parse(localStorage.getItem(clientStorageKey("cage.audio")) || "{}");
     return { muted: value.muted === true, volume: Number.isFinite(value.volume) ? Math.max(0, Math.min(1, value.volume)) : 1 };
   } catch { return { muted: false, volume: 1 }; }
 }
@@ -35,7 +36,7 @@ export function useAudioOutput(enabled) {
   useEffect(() => {
     player.current?.setVolume(preferences.volume);
     player.current?.setActive(enabled && !preferences.muted && preferences.volume > 0);
-    try { localStorage.setItem("cage.audio", JSON.stringify(preferences)); } catch { /* Playback also works without storage. */ }
+    try { localStorage.setItem(clientStorageKey("cage.audio"), JSON.stringify(preferences)); } catch { /* Playback also works without storage. */ }
   }, [enabled, preferences]);
   const toggle = () => {
     const muted = !preferences.muted && preferences.volume > 0;

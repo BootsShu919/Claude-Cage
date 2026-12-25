@@ -621,7 +621,7 @@ export function DesktopPane({
     }
   }, [focused, screenVisible, connected]);
   useEffect(() => {
-    if (!clipboardState.connected) return;
+    if (getClientContext().project_id || !clipboardState.connected) return;
     clipboardReady.current = false;
     const clipboard = shareClipboard({
       connect: () => new WebSocket(runtimeSocketURL(instancePath + "/clipboard")),

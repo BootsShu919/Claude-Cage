@@ -57,6 +57,19 @@ func (p *projectDirectory) CreateProject(ctx context.Context, name, dir, request
 	return p.Create(ctx, projectenv.CreateRequest{Name: name, Workspace: dir, RequestID: request, Revision: rev})
 }
 
+// Report the default VM volume only. Capacity is rechecked on the
+// selected storage volume under the startup lease before installation.
+func (p *projectDirectory) Budget() desktopclient.ProjectBudget {
+	b := desktopclient.ProjectBudget{MinDisk: cage.MinDiskGiB, MinMemory: cage.MinGuestMemoryGiB}
+	if disk, ok := host.FreeGiB(p.Root); ok {
+		b.FreeDisk = &disk
+	}
+	if memory, ok := cage.SampleHostMemory().GuestGiB(); ok {
+		b.GuestMemory = &memory
+	}
+	return b
+}
+
 func (p *projectDirectory) Registered() bool {
 	_, err := os.Lstat(filepath.Join(p.Root, storagepath.ProjectCatalog))
 	return !os.IsNotExist(err)

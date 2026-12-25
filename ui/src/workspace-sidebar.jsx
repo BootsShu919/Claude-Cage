@@ -40,6 +40,7 @@ import { ProjectAppearanceDialog, ProjectIcon } from "./project-appearance";
 import { WorkspaceTabs } from "./workspace-tabs";
 import { detachedHostTerminals, SESSION_PREVIEW_LIMIT, endedTerminalTargets, previewSessionRows, projectSessionRows, runningTerminalTargets, sessionKey, groupProjectSessions } from "./session-order.mjs";
 import { AccountMenu } from "./account";
+import { ProjectRows } from "./project-tree";
 import { useSSHNavigation } from "./remote-hosts";
 import { useTranslation } from "./interface-language.mjs";
 
@@ -285,9 +286,15 @@ export function WorkspaceSidebar({
 }) {
   const tr = useTranslation();
   const ssh = useSSHNavigation();
+  const pool = ssh?.pool;
   const [collapsed, setCollapsed] = useState({});
   const [browsersOpen, setBrowsersOpen] = useState(false);
   const browsers = accountBrowsers(accountDesktops?.catalog);
+  const openProjectBrowser = () => ready && browsers.length === 1 ? accountDesktops.selectBrowser(browsers[0]) : onClaudeAccounts();
+  const browserChild = managed && <button className="pool-browser" disabled={busy || !!accountDesktops?.pending}
+    aria-current={desktopOpen || undefined} onClick={openProjectBrowser}>
+    <Globe2 size={15}/>{tr("浏览器")}{browsers[0]?.running && <small>{tr("运行中")}</small>}
+  </button>;
   const blockedBrowser = !ready || busy || Boolean(accountDesktops?.pending);
   const openBrowser = async (claude = false) => {
     if (accountDesktops && !accountDesktops.catalog) {
@@ -404,7 +411,7 @@ export function WorkspaceSidebar({
         {!managed && ssh && <button className="sidebar-link ssh-navigation" onClick={ssh.open} aria-label={tr("SSH 主机")}><Server size={17} />SSH</button>}
         {managed ? (
           <button className={`sidebar-link ${desktopOpen ? "selected" : ""}`}
-            onClick={() => browsers.length === 1 ? accountDesktops.selectBrowser(browsers[0]) : onClaudeAccounts()}>
+            disabled={busy || !!accountDesktops?.pending} onClick={openProjectBrowser}>
             <Globe2 size={17} />{tr("浏览器")}
           </button>
         ) : <>
@@ -480,7 +487,7 @@ export function WorkspaceSidebar({
       </nav>
       <div className="sidebar-scroll" ref={scroll}>
         <div className="sidebar-section-heading">
-          <span>{tr("项目")}</span>
+          <span>{tr(pool && !managed ? "原共享环境" : "项目")}</span>
           <span className="sidebar-section-actions">
             {(clearEnded || stopAll || detached.length > 0) && <TerminalActions busy={busy} detached={detached}
               saved={saved} onSelect={onSelect} onStopOne={onStopRunningTerminals} onClear={clearEnded} onStop={stopAll} />}
@@ -497,10 +504,10 @@ export function WorkspaceSidebar({
             )}
             <button
               className="icon-button"
-              onClick={() => onOpenProject()}
-              aria-label={tr("添加项目")}
-              title={tr("添加项目")}
-              disabled={busy}
+              onClick={() => managed ? pool?.manage() : onOpenProject()}
+              aria-label={tr(managed ? "新建隔离项目" : "添加项目")}
+              title={tr(managed ? "新建隔离项目" : "添加项目")}
+              disabled={busy || (managed && !pool?.canCreate)}
             >
               <Plus size={15} />
             </button>
@@ -527,7 +534,7 @@ export function WorkspaceSidebar({
         )}
         {orderedProjects.map((path, index) => {
           const { folders, tabs: projectTabs, sessions: history } = catalog.byProject.get(path);
-          const project = projectName(path, projectGroups);
+          const project = managed && pool?.name || projectName(path, projectGroups);
           const pinned = pinnedSet.has(path);
           const appearance = projectAppearance(projectAppearances, path);
           const rows = projectSessionRows(projectTabs, history, saved, saved.sessionOrder?.[path], sessionBaseline.current);
@@ -560,7 +567,7 @@ export function WorkspaceSidebar({
                     if (busy) return;
                     event.preventDefault();
                     const more = event.currentTarget.parentElement?.querySelector(".project-more-button") || event.currentTarget;
-                    openProjectMenu(path, menuAnchor(event, more));
+                    if (managed) { if (pool?.active && !pool.windowOnly) pool.manage(pool.active); } else openProjectMenu(path, menuAnchor(event, more));
                   }}
                   onPointerUpCapture={rememberDragRelease}
                   onPointerDown={event => {
@@ -586,7 +593,7 @@ export function WorkspaceSidebar({
                       if (busy) return;
                       event.preventDefault();
                       const more = event.currentTarget.parentElement?.querySelector(".project-more-button") || event.currentTarget;
-                      openProjectMenu(path, { anchor: more });
+                      if (managed) { if (pool?.active && !pool.windowOnly) pool.manage(pool.active); } else openProjectMenu(path, { anchor: more });
                       return;
                     }
                     if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
@@ -614,6 +621,7 @@ export function WorkspaceSidebar({
                 >
                   <ProjectIcon icon={appearance.icon} expanded={expanded} />
                   <span>{project}</span>
+                  {managed && running && <small className="pool-activity">{tr("运行中")}</small>}
                   {pinned && <Pin size={11} className="project-pin" aria-label={tr("已置顶")} />}
                 </button>
                 <button
@@ -638,8 +646,8 @@ export function WorkspaceSidebar({
                   aria-haspopup="menu"
                   aria-expanded={projectMenu?.path === path}
                   aria-controls={projectMenu?.path === path ? "project-action-menu" : undefined}
-                  disabled={busy}
-                  onClick={(event) => openProjectMenu(path, menuAnchor(event))}
+                  disabled={busy || (managed && (!pool?.active || pool.windowOnly))}
+                  onClick={(event) => managed ? pool?.manage(pool.active) : openProjectMenu(path, menuAnchor(event))}
                 >
                   <MoreHorizontal size={15} />
                 </button>
@@ -700,6 +708,7 @@ export function WorkspaceSidebar({
                       {showAllSessions ? tr("收起显示") : tr("展开显示")}
                     </button>
                   )}
+                  {browserChild}
                   {!rows.length && !running && (
                     <p className="sidebar-empty">{tr("启动后可新建终端")}</p>
                   )}
@@ -726,9 +735,15 @@ export function WorkspaceSidebar({
             />
           </section>
         )}
-        {!projects.length && (
-          <p className="sidebar-empty">{tr("打开本地文件夹开始工作")}</p>
-        )}
+        {!projects.length && (managed ? <section className="sidebar-project">
+          <div className="project-heading current-project"><Folder size={15}/><strong>{pool?.name}</strong></div>
+          {browserChild}
+        </section> : <p className="sidebar-empty">{tr("打开本地文件夹开始工作")}</p>)}
+        {pool && !managed && <div className="sidebar-section-heading"><span>{tr("Cage 隔离环境")}</span>
+          {pool.canCreate && <button className="icon-button" disabled={pool.busy} onClick={() => pool.manage()}
+            aria-label={tr("新建隔离项目")}><Plus size={15}/></button>}
+        </div>}
+        <ProjectRows model={pool} compact/>
       </div>
       <div className="sidebar-bottom">
         <button className="sidebar-status" onClick={onSafety}>

@@ -40,7 +40,19 @@ internal sealed class MainWindow : Form
     private int nativeRequests;
     private string smokePhase = "starting";
     private readonly CancellationTokenSource lifetime = new();
-    private readonly Dictionary<string, (string[] Paths, DateTime Expires)> fileSelections = new();
+    private readonly Dictionary<string, (string[] Paths, DateTime Expires, string Connection)> fileSelections = new();
+    private long documentGeneration;
+    private readonly DesktopView desktopView = new();
+
+    private void ReleaseView()
+    {
+        documentGeneration++;
+        fileSelections.Clear();
+        nativeInput.ReleaseView();
+        SharedClipboard.Cancel();
+        pendingNotification = null;
+        pendingNotificationAmbiguous = false;
+    }
     private (string TerminalID, string ConnectionID)? pendingNotification;
     // The tray balloon reports clicks without saying which balloon was clicked.
     // Once two targets are outstanding, a click only brings Cage forward.
@@ -283,7 +295,10 @@ internal sealed class MainWindow : Form
         allowQuit = true;
         Close();
     }
-    private void Action(string name) => Script("window.cageNativeAction?.(" + JsonSerializer.Serialize(name) + ")");
+    private void Action(string name)
+    {
+        if (!desktopView.Suspended) Script("window.cageNativeAction?.(" + JsonSerializer.Serialize(name) + ")");
+    }
     private void PublishFocus(bool focused, bool force = false)
     {
         if (!force && lastPublishedFocused == focused) return;
@@ -359,7 +374,11 @@ internal sealed class MainWindow : Form
             core.Settings.IsPinchZoomEnabled = false; core.Settings.IsSwipeNavigationEnabled = false;
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
             core.Settings.IsPasswordAutosaveEnabled = false; core.Settings.IsGeneralAutofillEnabled = false;
-            core.NavigationStarting += (_, e) => { if (!UpdatePolicy.IsWorkbench(e.Uri, expectedPort)) e.Cancel = true; };
+            core.NavigationStarting += (_, e) => {
+                if (!UpdatePolicy.IsWorkbench(e.Uri, expectedPort)) { e.Cancel = true; return; }
+                ReleaseView();
+                desktopView.Reset();
+            };
             core.NewWindowRequested += (_, e) => e.Handled = true;
             core.DownloadStarting += (_, e) => e.Cancel = true;
             core.PermissionRequested += (_, e) => {
@@ -578,7 +597,7 @@ internal sealed class MainWindow : Form
         fileInfo.SetAccessControl(security);
     }
 
-    private object RememberFiles(string[] paths)
+    private object RememberFiles(string[] paths, string connection, long generation)
     {
         if (paths.Length is 0 or > 100) throw new InvalidDataException(InterfaceLanguage.Text("请选择 1 至 100 个文件"));
         foreach (var path in paths)
@@ -593,7 +612,8 @@ internal sealed class MainWindow : Form
         foreach (var key in fileSelections.Where(item => item.Value.Expires <= now).Select(item => item.Key).ToArray()) fileSelections.Remove(key);
         if (fileSelections.Count >= 16) fileSelections.Remove(fileSelections.MinBy(item => item.Value.Expires).Key);
         var selection = Guid.NewGuid().ToString();
-        fileSelections[selection] = (paths, now.AddMinutes(10));
+        if (generation != documentGeneration) throw new InvalidDataException("文件选择已过期，请重新复制或选择文件");
+        fileSelections[selection] = (paths, now.AddMinutes(10), connection);
         return new { fileSelection = selection, count = paths.Length };
     }
 
@@ -603,6 +623,7 @@ internal sealed class MainWindow : Form
         // have a separate CoreWebView2Frame event, which this host never handles.
         if (!UpdatePolicy.IsWorkbench(e.Source, expectedPort)) return;
         string id = "";
+        var generation = documentGeneration;
         var counted = false;
         try
         {
@@ -622,7 +643,11 @@ internal sealed class MainWindow : Form
             if (message.Length > 30 * 1024 * 1024) throw new InvalidDataException("请求内容过大，请减少图片或文本内容后重试");
             var request = body.GetProperty("request");
             object? result;
-            switch (request.Text("action"))
+            var viewID = request.Text("connection_id");
+            var action = request.Text("action");
+            if (!desktopView.Allows(action, viewID, request.Text("purpose")))
+                throw new InvalidOperationException("工作环境已切换，请在当前环境重新操作。");
+            switch (action)
             {
                 case "remoteInput":
                     var accepted = nativeInput.ProcessRequest(request, web, web.ZoomFactor, out var returnedFocus);
@@ -679,6 +704,35 @@ internal sealed class MainWindow : Form
                         File.WriteAllText(picker.FileName, themeText, new System.Text.UTF8Encoding(false)); result = true;
                     }
                     break;
+                case "bindView":
+                    desktopView.Bind(viewID, request.GetProperty("managed").GetBoolean());
+                    result = true;
+                    break;
+                case "suspendView":
+                    desktopView.Suspend(viewID, true);
+                    ReleaseView();
+                    generation = documentGeneration;
+                    result = true;
+                    break;
+                case "resumeView":
+                    desktopView.Suspend(viewID, false);
+                    result = true;
+                    break;
+                case "chooseProjectFolder":
+                {
+                    if (viewID.Length == 0 || !request.GetProperty("revision").TryGetUInt64(out var revision))
+                        throw new InvalidDataException("请重新选择文件夹");
+                    using var picker = new FolderBrowserDialog {
+                        Description = InterfaceLanguage.Text("仅此文件夹会与 Cage 共享。请选择具体项目。"),
+                        UseDescriptionForTitle = true, ShowNewFolderButton = true
+                    };
+                    if (ShowPickerDialog(picker) != DialogResult.OK) { result = new { canceled = true }; break; }
+                    if (generation != documentGeneration) return;
+                    var response = await Backend.Json(["project-folder", "--json", viewID, revision.ToString(System.Globalization.CultureInfo.InvariantCulture), picker.SelectedPath], lifetime.Token, TimeSpan.FromSeconds(30));
+                    if (response.Exit != 0) throw new IOException(response.Data.Text("message"));
+                    result = new { folder_ref = response.Data.Text("folder_ref"), label = new DirectoryInfo(picker.SelectedPath).Name };
+                    break;
+                }
                 case "shareLocalProject":
                 {
                     var connection = request.Text("connection_id");
@@ -740,7 +794,7 @@ internal sealed class MainWindow : Form
                 case "clipboardReadContent":
                     var selection = await SharedClipboard.ReadContent(Clipboard.GetDataObject, lifetime.Token)
                         ?? throw new IOException("剪贴板尚未同步，请重新复制后重试");
-                    if (selection.Files is { } selectedFiles) result = RememberFiles(selectedFiles);
+                    if (selection.Files is { } selectedFiles) result = RememberFiles(selectedFiles, viewID, generation);
                     else if (selection.Png is { } png) result = new { png };
                     else result = new { text = selection.Text };
                     break;
@@ -755,14 +809,14 @@ internal sealed class MainWindow : Form
                     result = true; break;
                 case "chooseUploadFiles":
                     using (var picker = new OpenFileDialog { Title = InterfaceLanguage.Text("选择本机文件"), Multiselect = request.TryGetProperty("multiple", out var multiple) && multiple.ValueKind == JsonValueKind.True, CheckFileExists = true })
-                        result = ShowPickerDialog(picker) == DialogResult.OK ? RememberFiles(picker.FileNames) : new { canceled = true };
+                        result = ShowPickerDialog(picker) == DialogResult.OK ? RememberFiles(picker.FileNames, viewID, generation) : new { canceled = true };
                     break;
                 case "uploadHostFiles":
                 {
                     var target = request.Text("target");
                     var uploadID = request.Text("id");
                     if (target is not ("browser" or "desktop" or "terminal") || !(target == "terminal" ? System.Text.RegularExpressions.Regex.IsMatch(uploadID, "^[a-f0-9]{16}$") : Guid.TryParse(uploadID, out _))) throw new InvalidDataException("文件上传目标无效");
-                    if (!fileSelections.Remove(request.Text("selection"), out var selected) || selected.Expires <= DateTime.UtcNow)
+                    if (!fileSelections.Remove(request.Text("selection"), out var selected) || selected.Connection != viewID || selected.Expires <= DateTime.UtcNow)
                         throw new InvalidDataException("文件选择已过期，请重新复制或选择文件");
                     var connection = request.Text("connection_id");
                     var arguments = new List<string> { "upload-files", "--json", "--connection", string.IsNullOrEmpty(connection) ? "local" : connection, target, uploadID };
@@ -862,12 +916,12 @@ internal sealed class MainWindow : Form
                 case "quitNow": result = true; allowQuit = true; BeginInvoke(Close); break;
                 default: throw new InvalidDataException("未知原生操作");
             }
-            PostWebMessage(new { id, result });
+            if (generation == documentGeneration) PostWebMessage(new { id, result });
         }
         catch (Exception error)
         {
             _ = Backend.Report(error.ToString());
-            if (id.Length == 0) return;
+            if (id.Length == 0 || generation != documentGeneration) return;
             // Do not touch CoreWebView2 here. A throw from this catch leaves
             // async void and exits the process; PostWebMessage drops the reply
             // when the reloaded control has no core, and still must not rethrow.
@@ -921,7 +975,7 @@ internal sealed class MainWindow : Form
           const fileActions = new Set([
             'uploadHostFiles', 'chooseUploadFiles', 'clipboardSyncRead', 'clipboardSyncWrite',
             'saveBrowserDownload', 'browserDownloadAction', 'desktopFileAction', 'exportDiagnostics',
-            'importTheme', 'exportTheme', 'saveRecoveryKey', 'shareLocalProject', 'chooseFolder',
+            'importTheme', 'exportTheme', 'saveRecoveryKey', 'shareLocalProject', 'chooseFolder', 'chooseProjectFolder',
           ]);
           chrome.webview.addEventListener('message', ({data}) => {
             const item = pending.get(data.id); if (!item) return;
@@ -929,6 +983,15 @@ internal sealed class MainWindow : Form
             data.error ? item.reject(new Error(data.error)) : item.resolve(data.result);
           });
           const cage = {postMessage(request) { return new Promise((resolve, reject) => {
+            // Suspension invalidates all native replies from this document.
+            // Settle their callers even if the gateway rolls back the switch.
+            if (request.action === 'suspendView') {
+              for (const item of pending.values()) {
+                clearTimeout(item.timer);
+                item.reject(new Error('工作环境已切换，请在当前环境重新操作。'));
+              }
+              pending.clear();
+            }
             const id = crypto.randomUUID();
             // File commands have a 30-minute backend deadline. Leave time for
             // the native file dialog and the final subprocess response.

@@ -128,7 +128,15 @@ type ProjectStatus struct {
 	Archived bool   `json:"archived,omitempty"`
 	DesktopLocalStatus
 }
+type ProjectBudget struct {
+	FreeDisk    *int `json:"free_disk_gib,omitempty"`
+	GuestMemory *int `json:"guest_memory_gib,omitempty"`
+	MinDisk     int  `json:"min_disk_gib"`
+	MinMemory   int  `json:"min_memory_gib"`
+}
+
 type ProjectList struct {
+	Budget       *ProjectBudget  `json:"budget,omitempty"`
 	Revision     uint64          `json:"revision"`
 	ConnectionID string          `json:"connection_id"`
 	Active       string          `json:"active_project_id,omitempty"`
@@ -146,6 +154,10 @@ func (d *DesktopGateway) ProjectStatus(ctx context.Context) (ProjectList, error)
 		out.Active = d.Active.ProjectID
 	}
 	d.Mu.RUnlock()
+	if provider, ok := d.Projects.(interface{ Budget() ProjectBudget }); ok {
+		budget := provider.Budget()
+		out.Budget = &budget
+	}
 	var workers sync.WaitGroup
 	queue := make(chan int, len(c.Projects))
 	for i, item := range c.Projects {

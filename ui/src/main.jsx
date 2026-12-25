@@ -79,6 +79,9 @@ import {
   workbenchYieldsClipboard,
 } from "./account-desktop-state.mjs";
 import { ClaudeDesktop } from "./claude-desktop";
+import { ProjectIndicator } from "./project-tree";
+import { privateNotification, takeProjectOpen } from "./project-tree-state.mjs";
+import { useSSHNavigation } from "./remote-hosts";
 import { ProjectAccount } from "./project-account";
 import { ClaudeAccountsPanel, useClaudeAccounts } from "./claude-accounts";
 import { AccountProvider, AccountGate, useAccount } from "./account";
@@ -394,6 +397,10 @@ function App() {
   const running = Boolean(status?.vm_running);
   const measureNetwork = running && !busy && !connectionError && windowVisible;
   const currentClient = getClientContext();
+  const navigation = useSSHNavigation();
+  const managed = !!currentClient.project_id;
+  const switching = navigation?.switching;
+  const addProject = () => managed ? navigation?.pool?.manage() : setProjectDialog({ path: "" });
   const remotePluginsSupported = isRemoteClient() && Boolean(currentClient.connection?.manifest?.capabilities?.remote_plugins);
   const pluginsAvailable = Boolean(status?.local_vm_storage) || remotePluginsSupported;
   // The plugin list stays current, slowly, so plugin pages can sit in the main sidebar.
@@ -575,7 +582,7 @@ function App() {
   const [activeDesktopPane, setActiveDesktopPane] = useState("");
   const activeDesktopID = activeDesktopPaneID(accountDesktops.panes, activeDesktopPane);
   const viewingAccountDesktop = desktopOpen && activeDesktopID !== "default";
-  const audioEnabled = workbenchAudioEnabled({
+  const audioEnabled = !managed && !switching && workbenchAudioEnabled({
     running,
     storageRecovery,
     environmentUpdateRequired: status?.environment_update_required,
@@ -632,7 +639,7 @@ function App() {
   const clipboardRef = useRef(null);
   const accountDesktopControl = useRef(null);
   useEffect(() => {
-    if (!status?.ready || clipboardYielded || !nativeAvailable()) return;
+    if (managed || switching || !status?.ready || clipboardYielded || !nativeAvailable()) return;
     const clipboard = shareClipboard({
       connect: () => new WebSocket(runtimeSocketURL("/clipboard")), native,
       onStatus: setToast,
@@ -642,7 +649,7 @@ function App() {
     clipboardRef.current = clipboard;
     window.cageSyncClipboard = () => clipboard.sync();
     return () => { clipboardRef.current = null; clipboard.dispose(); delete window.cageSyncClipboard; };
-  }, [status?.ready, clipboardYielded, clipboardConnection]);
+  }, [status?.ready, clipboardYielded, clipboardConnection, managed, switching]);
   useEffect(() => {
     clipboardRef.current?.setVisible(windowVisible);
   }, [windowVisible]);
@@ -855,10 +862,13 @@ function App() {
   const newPage = async () => {
     if (sendTabCommand("newTab")) return;
     const owner = desktopOpen && accountDesktops.panes.find(pane => pane.id === activeDesktopID)?.account_id;
-    if (!owner) return openBrowserPage();
+    if (!owner && !managed) return openBrowserPage();
     const catalog = await accountDesktops.getCatalog();
-    const target = accountBrowsers(catalog).find(item => item.account_id === owner);
+    if (getClientContext().connection_id !== clientConnectionId) return;
+    const browsers = accountBrowsers(catalog);
+    const target = managed && browsers.length === 1 ? browsers[0] : browsers.find(item => item.account_id === owner);
     if (target) return accountDesktops.act(target, target.running ? "browser-new" : "browser");
+    if (managed) setManagementPage("claude-accounts");
   };
   const showBrowserResult = result => {
     if (!result?.id) return;
@@ -876,11 +886,29 @@ function App() {
       id: result.id, kind: "web", login: true, incognito: Boolean(result.incognito), title: "账号授权",
     });
   };
-  const openBrowser = () => currentClient.project_id
-    ? setManagementPage("claude-accounts")
-    : accountDesktops.selectBrowser({ unassigned: true, id: "" });
+  const openBrowser = async () => {
+    if (!managed) return accountDesktops.selectBrowser({ unassigned: true, id: "" });
+    const browsers = accountBrowsers(await accountDesktops.getCatalog());
+    if (getClientContext().connection_id !== clientConnectionId) return;
+    if (browsers.length === 1) return accountDesktops.selectBrowser(browsers[0]);
+    setManagementPage("claude-accounts");
+  };
+  useEffect(() => {
+    if (!managed || !status || !settings || switching) return;
+    const enter = async target => {
+      if (!target) return;
+      if (target === "browser" && status.ready) return openBrowser();
+      setManagementPage("claude-accounts");
+    };
+    const show = event => {
+      if (event.detail?.generation === clientConnectionId) void enter(event.detail.targetPage);
+    };
+    window.addEventListener("cage-project-open", show);
+    try { void enter(takeProjectOpen(sessionStorage, currentClient)); } catch { /* optional intent */ }
+    return () => window.removeEventListener("cage-project-open", show);
+  }, [managed, clientConnectionId, !!status, !!settings, status?.ready, switching, accountDesktops.catalog]);
   const newTerminal = (path, origin) => {
-    if (!path) { setProjectDialog({}); return; }
+    if (!path) { addProject(); return; }
     setTerminalChoice((previous) =>
       previous?.anchor === origin.anchor ? null : { path, ...origin },
     );
@@ -1052,7 +1080,7 @@ function App() {
       onSelect={(kind, accountId, autoHandoff, worktree) => createTerminal(terminalChoice.path, kind, accountId, autoHandoff, terminalChoice.split, worktree).catch((e) => notify(e.message))} />
   );
   const openEditor = async (path = workspace) => {
-    if (!path) { setProjectDialog({}); return; }
+    if (!path) { addProject(); return; }
     browserDismissed.current = false;
     setTailnetLogin(null);
     const result = await action("/browser/editor", { workspace: path });
@@ -1181,9 +1209,16 @@ function App() {
     refreshStatus.current?.();
   };
   const stop = async () => {
+    // The setup job is cancelled in place. An idle VM uses the same
+    // controller snapshot and confirmation as the project tree.
+    if (managed && !busy && !setupProgress && navigation?.pool) {
+      const { active, stop } = navigation.pool;
+      if (!active?.controller_id || !active.known) return navigation.open();
+      return stop(active);
+    }
     if (
       await confirm({
-        title: setupProgress ? "停止安装环境？" : "停止当前环境？",
+        title: setupProgress ? "停止安装环境？" : managed ? tr("停止 {0}", currentClient.name) : "停止当前环境？",
         body: setupProgress ? "当前安装任务会停止。下次启动环境时可以继续安装。" : "请先保存文件。当前终端会话会结束，浏览器登录和项目文件会保留。",
         confirm: setupProgress ? "停止安装" : "停止环境",
       })
@@ -1526,12 +1561,13 @@ function App() {
     // Notifications come only from this computer's own environment. A remote
     // host's terminals never raise banners on the client.
     const context = getClientContext();
-    if (!status?.ready || context.mode !== "local" || context.client_only) return;
+    if (switching || !status?.ready || context.mode !== "local" || context.client_only) return;
     const stream = new EventSource(runtimeURL("/notifications/events"));
     stream.addEventListener("notification", (event) => {
       let detail;
       try {
-        detail = JSON.parse(event.data);
+        if (context.connection_id !== getClientContext().connection_id) return;
+        detail = privateNotification(JSON.parse(event.data), context);
       } catch {
         return;
       }
@@ -1564,13 +1600,14 @@ function App() {
     return () => {
       stream.close();
     };
-  }, [status?.ready, clipboardConnection]);
+  }, [status?.ready, clipboardConnection, switching, currentClient.name]);
   useEffect(() => {
-    if (!status?.ready) return;
+    if (!status?.ready || switching) return;
     const connection = currentClient.connection_id;
     const stream = new EventSource(runtimeURL("/browser/events"));
     stream.addEventListener("clipboard", (event) => {
-      remote.current?.receiveCopy?.(JSON.parse(event.data));
+      if (!managed && connection === getClientContext().connection_id)
+        remote.current?.receiveCopy?.(JSON.parse(event.data));
     });
     stream.addEventListener("browser-link", event => {
       if (connection !== getClientContext().connection_id) return;
@@ -1612,6 +1649,7 @@ function App() {
     stream.onopen = () => { browserStreamReady.current = true; };
     stream.onerror = () => { browserStreamReady.current = false; };
     stream.onmessage = (event) => {
+      if (connection !== getClientContext().connection_id) return;
       const b = liveBrowserSnapshot(JSON.parse(event.data), browserSnapshot.current.active);
       setBrowserError("");
       if (b.desktopFocus === true) {
@@ -1620,6 +1658,7 @@ function App() {
           // The catalog loads lazily; without it a removed default Desktop
           // would be opened and fail to start.
           const catalog = currentDesktops?.catalog || await currentDesktops?.refresh?.(true);
+          if (managed || connection !== getClientContext().connection_id) return;
           const target = fallbackDesktopInstance(catalog);
           if (target) {
             setSettingsOpen(false);
@@ -1671,14 +1710,15 @@ function App() {
       browserStreamReady.current = false;
       stream.close();
     };
-  }, [status?.ready, currentClient.connection_id]);
+  }, [status?.ready, currentClient.connection_id, managed, switching]);
   useEffect(() => {
-    document.title =
+    document.title = managed ? currentClient.name + " · Cage" :
       (current?.title && current.title !== "新标签页"
         ? current.title + " · "
         : "") + "Cage";
     if (current && !current.incognito) rememberActive(active);
-  }, [current?.id, current?.url, current?.title, current?.incognito, active, rememberActive]);
+    return () => { if (managed) document.title = "Cage"; };
+  }, [managed, currentClient.name, current?.id, current?.url, current?.title, current?.incognito, active, rememberActive]);
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(""), 4500);
@@ -1776,7 +1816,7 @@ function App() {
       if (intent.type === "open-project") {
         event.preventDefault();
         event.stopImmediatePropagation();
-        if (!busy && running) setProjectDialog({ path: "" });
+        if (!busy && running) addProject();
         return;
       }
       let handle;
@@ -1807,6 +1847,7 @@ function App() {
     window.addEventListener("keydown", key, true);
     window.cageEditAction = (command) => {
       const blocked = Boolean(
+        document.querySelector("[data-environment-dialog]") ||
         settingsOpen ||
         transfer ||
         dialog ||
@@ -1854,7 +1895,7 @@ function App() {
           !projectDialog &&
           !rename
         )
-          setProjectDialog({ path: "" });
+          addProject();
         return;
       }
       if (
@@ -1947,7 +1988,7 @@ function App() {
     viewingAccountDesktop,
     terminalChoice,
   ]);
-  const project = tr(projectName(contentWorkspace, groups, tr("新项目")));
+  const project = managed ? currentClient.name : tr(projectName(contentWorkspace, groups, tr("新项目")));
   const tabLayoutKey = status?.environment_identity_directory || status?.environment_directory || status?.workspace;
   const metadata = { ...(savedTabs[tabLayoutKey] || {}), ...(privateTabMetadata[tabLayoutKey] || {}) };
   for (const tab of tabs) {
@@ -2079,7 +2120,7 @@ function App() {
     // The worktree is its own segment; account and terminal labels stay as they are.
     const detail = [accountDetail, tab?.worktree && tr("工作树 {0}", tab.worktree)].filter(Boolean).join(" · ");
     const location = tab ? `heading-${tab.id}` : "heading";
-    const accountControl = tab?.cli_session_id ? (
+    const accountControl = !managed && tab?.cli_session_id ? (
       <SessionAccount
         accountNumbers={claudeNumbers}
         accounts={claudeProfiles.accounts}
@@ -2357,7 +2398,7 @@ function App() {
             onSessionOpen={openSessionTerminal}
             openingSession={openingSession}
             sessionOpenError={sessionOpenError}
-            onSessionAccount={setSessionAccount}
+            onSessionAccount={managed ? undefined : setSessionAccount}
             onSessionArchive={archiveSession}
             onSessionPin={pinSession}
             onSessionRename={session => setRename({id:session.id, title:session.title, session:true})}
@@ -2710,7 +2751,7 @@ function App() {
                           else if (!running || !status.ready)
                             startEnvironment(!running && guestSystem ? { guest_system: guestSystem.guest_system } : {});
                           else if (!workspace)
-                            setProjectDialog({ path: "" });
+                            addProject();
                           else newTerminal(workspace, menuAnchor(event));
                         }}
                       >
@@ -2814,6 +2855,8 @@ function App() {
             )}
           </main>
           <footer className="status-bar">
+            {managed && <ProjectIndicator context={currentClient} revision={status.desktop_catalog_revision}
+              onClick={() => setManagementPage("claude-accounts")} />}
             {returnTab && desktopOpen && !managementPage && !settingsOpen && <span>
               <button type="button" onClick={() => returnToTerminal(returnTab)}>{tr("返回原终端")}</button>
             </span>}
@@ -2881,8 +2924,7 @@ function App() {
                 </button>
               )}
             </span>
-            <MicrophoneIndicator mic={mic} />
-            <AudioControls audio={audio} />
+            {!managed && <><MicrophoneIndicator mic={mic} /><AudioControls audio={audio} /></>}
             <EnvironmentClock timezone={settings.timezone} clock12Hour={settings.clock_12_hour} />
             {(running || busy) && (
               <button
@@ -2893,7 +2935,7 @@ function App() {
                 title={tr("停止当前环境")}
               >
                 <Power size={12} />
-                <span>{tr("停止环境")}</span>
+                <span>{managed ? tr("停止 {0}", currentClient.name) : tr("停止环境")}</span>
               </button>
             )}
           </footer>

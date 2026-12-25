@@ -144,7 +144,8 @@ func (s *Endpoint) ClientRequest(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET" && (path == "context" || path == "connection"):
 		view := g.Context()
 		if g.Desktop != nil && s.HasTrustedView(r) {
-			view.ProjectEnvs = g.Desktop.Projects != nil && g.Desktop.Projects.Registered()
+			view.ProjectManagement = g.Desktop.Projects != nil
+			view.ProjectEnvs = view.ProjectManagement && g.Desktop.Projects.Registered()
 		}
 		if (view.ProjectID != "" || view.Candidate != nil && view.Candidate.ProjectID != "") && !s.HasTrustedView(r) {
 			http.Error(w, errProjectAccess.Error(), 403)

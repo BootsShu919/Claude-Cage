@@ -2,15 +2,15 @@ import React, { useSyncExternalStore } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { useTranslation } from "./interface-language.mjs";
 
-// This is a display preference for this WebView, including when the selected
-// controller changes. The account registry and connection settings stay intact.
-const key = "cage-hide-claude-account-names";
+import { clientStorageKey } from "./client-context.mjs";
+
+const privacyKey = () => clientStorageKey("cage-hide-claude-account-names");
 const listeners = new Set();
 let temporary;
 
 export function accountNamesHidden() {
   if (temporary !== undefined) return temporary;
-  try { return localStorage.getItem(key) === "1"; }
+  try { return localStorage.getItem(privacyKey()) === "1"; }
   catch { return false; }
 }
 
@@ -30,7 +30,7 @@ export function useAccountPrivacy() {
 function togglePrivacy() {
   const hidden = !accountNamesHidden();
   try {
-    localStorage.setItem(key, hidden ? "1" : "0");
+    localStorage.setItem(privacyKey(), hidden ? "1" : "0");
     temporary = undefined;
   } catch {
     temporary = hidden;

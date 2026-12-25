@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, LoaderCircle, ShieldCheck } from "lucide-react";
 import { useWorkbenchReady } from "./use-workbench-ready";
 import { api, native } from "./api";
-import { isRemoteClient } from "./client-context.mjs";
+import { ProjectBudget } from "./project-tree";
+import { getClientContext, isRemoteClient } from "./client-context.mjs";
 import { useAccount } from "./account";
 import { GuestSystemPicker, validGuestChoice } from "./guest-system-picker";
 import { InitializationStorage } from "./initialization-storage";
@@ -41,6 +42,58 @@ const setupApi = (path, body, method, headers = {}, options) =>
   api(path, body, method, { "X-Cage-Initiator": "setup", ...headers }, options);
 
 export function InitializationGate({ children }) {
+  const context = getClientContext();
+  return context.project_id ? <Enrollment key={context.connection_id} context={context}>
+    <SetupGate>{children}</SetupGate>
+  </Enrollment> : <SetupGate>{children}</SetupGate>;
+}
+
+// Expected mail belongs to the unlocked project, never to the gateway
+// catalog or a URL/session parameter carried across an account lock.
+function Enrollment({ context, children }) {
+  const tr = useTranslation();
+  const pool = useSSHNavigation()?.pool;
+  const [state, setState] = useState(null);
+  const [email, setEmail] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setError("");
+    api("/project-account").then(view => {
+      if (live && view.project_id === context.project_id) setState(view);
+    }).catch(e => { if (live) setError(e.message); });
+    return () => { live = false; };
+  }, [context.project_id, attempt]);
+  useWorkbenchReady(Boolean(state && !state.expected));
+  if (state?.expected) return children;
+  const save = async e => {
+    e.preventDefault();
+    if (busy || !state) return;
+    setBusy(true);
+    setError("");
+    try {
+      const next = await api("/project-account", { action: "register", email });
+      if (next.project_id === context.project_id) setState(next);
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+  return <InitializationFrame><section className="initialization-content">
+    <h1>{context.name}</h1>
+    {state ? <form className="pool-edit" onSubmit={save}>
+      <label>{tr("Claude 注册邮箱")}
+        <input type="email" autoComplete="off" required placeholder="name@example.com" value={email} onChange={e => setEmail(e.target.value)}/>
+      </label>
+      <p>{tr("每个项目仅绑定一个邮箱。更换账号请新建项目。")}</p>
+      <ProjectBudget budget={pool?.budget}/>
+      <button className="primary" disabled={busy || !email.trim()}>{tr("保存")} · {tr("系统与存储")}</button>
+    </form> : !error && <p>{tr("正在读取环境状态")}</p>}
+    {error && <p role="alert">{tr(error)} {!state && <button onClick={() => retry(n => n + 1)}>{tr("重新连接")}</button>}</p>}
+  </section></InitializationFrame>;
+}
+
+function SetupGate({ children }) {
   const tr = useTranslation();
   const [state, setState] = useState(null);
   const [error, setError] = useState("");

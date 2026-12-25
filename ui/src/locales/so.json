@@ -3869,5 +3869,18 @@
   "请在 Firefox 中登录并自行核对。Cage 不读取邮件或验证码。": "Gal Firefox oo hubi iimaylkaaga. Cage ma akhriyo farriimaha ama summadaha xaqiijinta.",
   "邮箱服务网址": "Cinwaanka adeegga iimaylka",
   "我已登录并核对邮箱": "Waan galay oo hubiyey iimaylka",
-  "重新核验 Code 身份": "Dib u hubi aqoonsiga Code"
+  "重新核验 Code 身份": "Dib u hubi aqoonsiga Code",
+  "新建隔离项目": "Mashruuc cusub oo gooni ah",
+  "已归档": "Kaydsan",
+  "恢复": "Soo celi",
+  "磁盘可用 / 最低": "Disk bannaan / ugu yaraan",
+  "虚拟机内存预算 / 最低": "Xusuusta VM / ugu yaraan",
+  "创建并进入": "Samee oo fur",
+  "选择项目专属文件夹": "Dooro gal u gaar ah mashruuca",
+  "仅此文件夹会与 Cage 共享。请选择具体项目。": "Dooro mashruuca. Galkan oo keliya ayaa lala wadaagayaa Cage.",
+  "归档保留项目文件、账号和出口登记。": "Kaydintu waxay ilaalisaa faylasha, koontada iyo IP-ga bixitaanka.",
+  "原共享环境": "Deegaankii asalka ahaa ee la wadaagay",
+  "。仅停止所选项目，未保存的工作可能丢失。": ". Mashruuca la doortay oo keliya ayaa istaagaya. Shaqada aan la kaydin way lumi kartaa.",
+  "请先进入该项目解锁，再停止环境。": "Fur mashruuca oo ka qaad qufulka ka hor intaadan joojin.",
+  "隔离项目不允许本机文件桥接": "Gudbinta faylasha maxalliga ah lagama oggola mashaariicda goonida ah."
 }

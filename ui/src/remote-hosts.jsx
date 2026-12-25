@@ -19,7 +19,9 @@ import {
 } from "lucide-react";
 import { api, native, nativeAvailable } from "./api";
 import { isWindowVisible, subscribeWindowVisibility } from "./window-visibility";
-import { setClientContext } from "./client-context.mjs";
+import { ProjectDialog, ProjectRows } from "./project-tree";
+import { projectCatalogFor, projectActionBody, rememberProjectOpen } from "./project-tree-state.mjs";
+import { getClientContext, setClientContext } from "./client-context.mjs";
 import { Modal } from "./modal";
 import { applyInterfaceLanguage } from "./interface-language.mjs";
 import { HostForm } from "./remote-host-form";
@@ -71,20 +73,27 @@ export function ClientRoot({ children }) {
   const mounted = useRef(false);
   const serial = useRef(0);
   const retryRef = useRef(null);
+  const changing = useRef(false);
   const refresh = useCallback(async () => {
     const query = ++serial.current;
     const value = await api("/client/context");
-    if (!mounted.current || query !== serial.current) return value;
+    // The commit response owns the next generation and its one-shot destination.
+    if (changing.current || !mounted.current || query !== serial.current) return value;
     if (!["none", "local", "remote"].includes(value.mode))
       throw new Error("客户端未返回有效的工作环境，请更新 Cage。");
     const next = identity(value);
     if (currentIdentity.current && currentIdentity.current !== next) {
+      setClientContext({ ...getClientContext(), connection_id: "" });
       // Destroy callbacks, local files in flight and input handlers from the previous generation.
       location.reload();
       return value;
     }
-    currentIdentity.current = next;
     setClientContext(value);
+    if (!currentIdentity.current && value.project_management && value.client_platform === "windows" && nativeAvailable()) {
+      await native("bindView", { managed: Boolean(value.project_id) });
+      if (!mounted.current || query !== serial.current) return value;
+    }
+    currentIdentity.current = next;
     // Most polls return the same context; keep the object so the environment
     // shell does not re-render every two seconds.
     const text = JSON.stringify(value);
@@ -103,9 +112,9 @@ export function ClientRoot({ children }) {
       polling = true;
       clearTimeout(timer);
       try {
-        await refresh();
+        if (!changing.current) await refresh();
       } catch (e) {
-        if (mounted.current) setError(e.message);
+        if (!changing.current && mounted.current) setError(e.message);
       }
       polling = false;
       // A hidden window only needs to notice a switched connection eventually;
@@ -168,7 +177,7 @@ export function ClientRoot({ children }) {
         </div>
       )}
       {context ? (
-        <Environment context={context} refresh={refresh}>
+        <Environment context={context} refresh={refresh} changing={changing}>
           {children}
         </Environment>
       ) : (
@@ -183,7 +192,7 @@ export function ClientRoot({ children }) {
   );
 }
 
-function Environment({ context, refresh, children }) {
+function Environment({ context, refresh, changing, children }) {
   const tr = useTranslation();
   const gateway = Boolean(context.desktop_gateway);
   const local = context.mode === "local" && !context.client_only;
@@ -205,24 +214,33 @@ function Environment({ context, refresh, children }) {
   const [localStatus, setLocalStatus] = useState(null);
   const [catalog, setCatalog] = useState(null);
   const [catalogError, setCatalogError] = useState("");
+  const [editing, setEditing] = useState(null);
+  const [switching, setSwitching] = useState(false);
+  const projectIntent = useRef(null);
+  const catalogSequence = useRef(0);
+  const poolEnabled = context.project_management && context.client_platform === "windows" && (!remote || context.project_envs);
+  const readCatalog = useCallback(async () => {
+    const serial = ++catalogSequence.current;
+    const result = projectCatalogFor(context, await api("/client/project-envs"));
+    if (serial === catalogSequence.current && result) {
+      setCatalog(result);
+      setCatalogError("");
+    }
+    return result;
+  }, [context]);
   useEffect(() => {
-    if (!context.project_envs || (!expanded && ready)) return;
+    if (!poolEnabled) return;
     let live = true, timer;
     async function poll() {
-      try {
-        const result = await api("/client/project-envs");
-        if (live && result.connection_id === context.connection_id) {
-          setCatalog(result);
-          setCatalogError("");
-        }
-      } catch (e) {
+      try { await readCatalog(); }
+      catch (e) {
         if (live) { setCatalog(null); setCatalogError(e.message); }
       }
-      if (live) timer = setTimeout(poll, 5000);
+      if (live && (context.project_envs || expanded)) timer = setTimeout(poll, 5000);
     }
-    poll();
-    return () => { live = false; clearTimeout(timer); };
-  }, [context.connection_id, context.project_envs, expanded, ready]);
+    void poll();
+    return () => { live = false; ++catalogSequence.current; clearTimeout(timer); };
+  }, [readCatalog, poolEnabled, expanded, context.project_envs]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [obsoleteFailure, setObsoleteFailure] = useState("");
@@ -350,9 +368,9 @@ function Environment({ context, refresh, children }) {
     } catch (e) {
       setLocalLocked(e.status === 423);
       setError(
-        e.status === 423
+        e.status === 423 && !stop?.id
           ? "本机环境已锁定。请先返回本机解锁，再停止本机环境。"
-          : e.message,
+          : e.status === 423 ? "请先进入该项目解锁，再停止环境。" : e.message,
       );
     } finally {
       runningAction.current = false;
@@ -398,16 +416,46 @@ function Environment({ context, refresh, children }) {
     setPassword("");
     await refresh();
   };
-  async function commit(pending, action, status) {
+  // Stop the old document's desktop work before publishing a new route.
+  // A failed switch leaves that route in place, so resume its handlers.
+  const changeView = async (operation, intent) => {
+    const guarded = context.project_management && context.client_platform === "windows" && nativeAvailable();
+    if (changing.current) throw new Error(tr("正在处理"));
+    changing.current = true;
+    setSwitching(true);
+    window.dispatchEvent(new Event("cage-input-interrupted"));
+    let suspended = false;
     try {
-      await api("/client/commit", {
+      if (guarded) { await native("suspendView"); suspended = true; }
+      const next = await operation();
+      if (next.connection_id !== context.connection_id) {
+        try { rememberProjectOpen(sessionStorage, next, intent?.project, intent?.target); } catch { /* optional navigation */ }
+        setClientContext({ ...getClientContext(), connection_id: "" });
+        location.reload();
+        return true;
+      }
+    } catch (e) {
+      if (suspended) await native("resumeView").catch(() => location.reload());
+      changing.current = false;
+      setSwitching(false);
+      throw e;
+    }
+    if (suspended) await native("resumeView").catch(() => location.reload());
+    changing.current = false;
+    setSwitching(false);
+    return false;
+  };
+  async function commit(pending, action, status) {
+    let reloading;
+    try {
+      reloading = await changeView(() => api("/client/commit", {
         ...route(),
         candidate_id: pending.id,
         local_action: action,
         ...(action === "stop"
           ? { local_controller_id: status?.controller_id }
           : {}),
-      });
+      }), projectIntent.current?.id === pending.id ? projectIntent.current : null);
     } catch (e) {
       if (!context.project_id && action === "auto" && e.status === 409 && pending.mode === "remote") {
         const result = await readLocal();
@@ -434,7 +482,7 @@ function Environment({ context, refresh, children }) {
     );
     setDecision(null);
     setPassword("");
-    await refresh();
+    if (!reloading) await refresh();
   }
   async function verified(pending) {
     if (pending.mode === "remote" && !context.project_id) {
@@ -450,7 +498,7 @@ function Environment({ context, refresh, children }) {
   // explicitly resume a verified candidate without applying another window's choice.
   async function requestTarget(
     mode,
-    { item = null, secret = "", cancelled = false, deploy = false, macConfirmation, project = null, controllerID = "" } = {},
+    { item = null, secret = "", cancelled = false, deploy = false, macConfirmation, project = null, targetPage = "", controllerID = "" } = {},
   ) {
     setPassword("");
     const target = item ? { host_id: item.id, passphrase: secret, deploy, mac_confirmation: macConfirmation } : {};
@@ -476,6 +524,7 @@ function Environment({ context, refresh, children }) {
       ...(project ? { project_id: project.id, revision: project.revision } : {}),
       ...(controllerID ? { local_controller_id: controllerID } : {}),
     });
+    projectIntent.current = project ? { id: pending.id, project: project.id, target: targetPage } : null;
     const request = ++serial.current;
 
     let progress = pending;
@@ -577,7 +626,7 @@ function Environment({ context, refresh, children }) {
       macConfirmation: mac?.confirmation,
     }));
   };
-  const modalOpen = Boolean(form || importSSH || remove || stop || decision || showInstall);
+  const modalOpen = Boolean(editing || form || importSSH || remove || stop || decision || showInstall);
   const decisionBusy = busy === "commit" || busy === "cancel";
   const cancelDecision = () => act("cancel", () => cancel(decision.pending));
   const unlockButton = localLocked && (
@@ -611,7 +660,31 @@ function Environment({ context, refresh, children }) {
     return requestTarget("local", { project: { id: row.id, revision: current.revision },
       controllerID: context.window_only ? row.controller_id : "" });
   }
+  const rows = (catalog?.projects || []).map(item => ({ ...item, revision: catalog.revision,
+    generation: catalog.connection_id, selected: item.id === context.project_id }));
+  const selectProject = (row, targetPage = "") => {
+    if (row.id === context.project_id && ready) {
+      closeSidebar();
+      if (targetPage) window.dispatchEvent(new CustomEvent("cage-project-open", { detail: { generation: row.generation, targetPage } }));
+      return;
+    }
+    openSidebar();
+    return act("project", () => requestTarget("local", { project: row, targetPage,
+      controllerID: context.window_only ? row.controller_id : "" }));
+  };
+  const pool = poolEnabled ? {
+    rows, current: context.project_id, name: context.name, active: rows.find(row => row.selected),
+    busy: Boolean(busy || switching), windowOnly: context.window_only, budget: catalog?.budget,
+    canCreate: Boolean(catalog && !remote && !context.window_only && context.client_platform === "windows" && nativeAvailable()),
+    select: selectProject,
+    manage: row => {
+      if (!catalog || context.window_only) return openSidebar();
+      setEditing(row || { revision: catalog.revision, generation: catalog.connection_id, budget: catalog.budget });
+    },
+    stop: row => { setEditing(null); setError(""); setLocalLocked(false); setStop(row); },
+  } : null;
   const access = {
+    pool: remote ? null : pool, switching,
     expanded: showHosts,
     open: openSidebar,
     reconnectLocal: gateway ? () => act("local", reconnect) : undefined,
@@ -625,7 +698,7 @@ function Environment({ context, refresh, children }) {
       localStatus.service_running);
   return (
     <Navigation.Provider value={access}>
-      {(!local || context.project_id) && !defaultLocal && <header className="client-toolbar">
+      {(!local || context.project_id || pool) && !defaultLocal && <header className="client-toolbar">
         {local ? (
           <Computer size={16} />
         ) : remote ? (
@@ -633,12 +706,13 @@ function Environment({ context, refresh, children }) {
         ) : (
           <img className="brand-logo" src={logo} alt="" />
         )}
-        <strong>{ready ? hostName : "Cage"}</strong>
+        <strong>{ready ? (pool && local && !context.project_id ? tr("原共享环境") : hostName) : "Cage"}</strong>
         {ready && (
           <span className="client-toolbar-hint">
             {remote ? tr("SSH · 云端运行") : tr("当前工作环境")}
           </span>
         )}
+        {pool?.canCreate && ready && !showHosts && <button className="pool-launch" onClick={() => pool.manage()} disabled={pool.busy}><Plus size={14}/>{tr("新建隔离项目")}</button>}
         {ready && !showHosts && (
           <button className="ssh-fallback" onClick={openSidebar}>
             <Server size={15} />
@@ -680,8 +754,9 @@ function Environment({ context, refresh, children }) {
       )}
       <div
         className="client-stage"
-        inert={modalOpen || undefined}
-        data-environment-dialog={modalOpen || undefined}
+        inert={modalOpen || switching || undefined}
+        data-switching={switching || undefined}
+        data-environment-dialog={modalOpen || switching || undefined}
       >
         {showHosts && (
           <aside
@@ -706,26 +781,7 @@ function Environment({ context, refresh, children }) {
             </div>
             <div className="ssh-sidebar-body">
               {catalogError && <p className="error-message" role="alert">{catalogError}</p>}
-              {catalog && <section aria-label={tr("Cage 隔离环境")}>
-                <div className="ssh-list-heading"><span>{tr("Cage 隔离环境")}</span></div>
-                {catalog.projects.filter(p => !p.archived).map(p => {
-                  const current = context.project_id === p.id && ready && p.service_running;
-                  const project = { ...p, revision: catalog.revision };
-                  const state = !p.known ? "连接状态待确认" : p.busy ? "正在处理" : p.running ? "运行中" : p.service_running ? "已连接" : "已停止";
-                  return <div key={p.id} className="project-env-row">
-                    <button className="ssh-host-row" aria-current={current || undefined}
-                      disabled={Boolean(busy) || !p.known || (context.window_only && !p.controller_id)}
-                      onClick={() => current ? closeSidebar() : act("project", () => requestTarget("local", {
-                        project, controllerID: context.window_only ? p.controller_id : "",
-                      }))}>
-                      {current ? <Check size={16} /> : <Computer size={16} />}
-                      <span><strong>{p.name}</strong><small>{tr(state)}{p.locked && <LockKeyhole size={12} aria-label={tr("Cage 已锁定，请先登录")} />}</small></span>
-                    </button>
-                    {p.controller_id && <button disabled={Boolean(busy) || p.busy}
-                      onClick={() => { setError(""); setStop(project); }}>{tr("停止环境")}</button>}
-                  </div>;
-                })}
-              </section>}
+              <ProjectRows model={pool}/>
               <div className="ssh-list-heading">
                 <span>{tr("已保存的主机")}</span>
                 <button
@@ -851,7 +907,7 @@ function Environment({ context, refresh, children }) {
               )}
               {!context.client_only && (!local || localLost || context.project_id) && (
                 <div className="ssh-local-action">
-                  {localButton("进入本机工作台")}
+                  {localButton(pool ? "原共享环境" : "进入本机工作台")}
                 </div>
               )}
               {!context.client_only && local && (
@@ -1126,6 +1182,13 @@ function Environment({ context, refresh, children }) {
           </div>
         </Modal>
       )}
+      {editing && <ProjectDialog snapshot={editing} close={() => setEditing(null)} stop={pool.stop} changed={async id => {
+        const updated = await readCatalog();
+        await refresh();
+        setEditing(null);
+        const item = updated?.projects.find(p => p.id === id);
+        if (item) await selectProject({ ...item, revision: updated.revision, generation: updated.connection_id }, "accounts");
+      }}/>}
       {stop && (
         <Modal
           title={stop.id ? tr("停止 {0}", stop.name) : tr("停止本机环境？")}
@@ -1141,11 +1204,11 @@ function Environment({ context, refresh, children }) {
                 onClick={() =>
                   act("stop", async () => {
                     if (stop.id) {
-                      await api("/client/project-envs/" + stop.id + "/actions", {
-                        ...route(), action: "stop", controller_id: stop.controller_id, revision: stop.revision,
-                      });
+                      const release = () => api("/client/project-envs/" + stop.id + "/actions", projectActionBody(stop, "stop", context));
+                      if (stop.id === context.project_id) {
+                        if (await changeView(release)) return;
+                      } else { await release(); await readCatalog(); }
                       setStop(null);
-                      setCatalog(await api("/client/project-envs"));
                       await refresh();
                       return;
                     }
@@ -1166,7 +1229,7 @@ function Environment({ context, refresh, children }) {
           <div className="ssh-dialog-body">
             <p>
               {stop.id ? tr("{0} 个活动终端", stop.live_terminals) : localSummary(stop)}
-              {tr("。停止将结束本机终端任务并释放资源，未保存的内容可能丢失。云端任务继续运行。")}
+              {stop.id ? tr("。仅停止所选项目，未保存的工作可能丢失。") : tr("。停止将结束本机终端任务并释放资源，未保存的内容可能丢失。云端任务继续运行。")}
             </p>
             {busy === "stop" && <p role="status">{tr("正在停止本机环境…")}</p>}
             {error && (
@@ -1174,7 +1237,7 @@ function Environment({ context, refresh, children }) {
                 {tr(error)}
               </p>
             )}
-            {unlockButton}
+            {stop.id ? localLocked && <button onClick={() => { setStop(null); selectProject(stop); }}>{tr("重新连接")}</button> : unlockButton}
           </div>
         </Modal>
       )}

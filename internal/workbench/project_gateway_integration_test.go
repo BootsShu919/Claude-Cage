@@ -2,11 +2,14 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -154,6 +157,11 @@ func TestProjectGatewayExecutable(t *testing.T) {
 		call("session", map[string]string{"token": u.Fragment}, nil, 200)
 	}
 	login()
+	var capabilities dc.ClientContext
+	call("client/context", nil, &capabilities, 200)
+	if !capabilities.ProjectManagement || !capabilities.ProjectEnvs {
+		t.Fatal("trusted window has no project manager")
+	}
 	list := func() dc.ProjectList {
 		var l dc.ProjectList
 		call("client/project-envs", nil, &l, 200)
@@ -363,6 +371,21 @@ func TestProjectGatewayExecutable(t *testing.T) {
 		Ref string `json:"folder_ref"`
 	}
 	call("client/project-envs/grant", grant, &ref, 200)
+	if last.Budget == nil || last.Budget.MinDisk == 0 || last.Budget.MinMemory == 0 {
+		t.Fatal("missing project budget")
+	}
+	pick := func(conn string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, exe, "project-folder", "--json", conn, fmt.Sprint(last.Revision), dir)
+		host.HideCommandWindow(cmd)
+		return cmd.Output()
+	}
+	if _, e := pick(again.ConnectionID); e == nil {
+		t.Fatal("stale picker reused across stop")
+	}
+	reply, e := pick(last.ConnectionID)
+	if e != nil || json.Unmarshal(reply, &ref) != nil || ref.Ref == "" || strings.Contains(string(reply), "workspace") {
+		t.Fatalf("native picker could not obtain a scoped reference: %v %s", e, reply)
+	}
 	input := map[string]any{"name": "C", "folder_ref": ref.Ref, "request_id": randomToken()[:32], "connection_id": last.ConnectionID, "revision": last.Revision}
 	var result struct {
 		ID string `json:"id"`

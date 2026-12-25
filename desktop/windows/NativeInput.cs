@@ -83,6 +83,15 @@ internal sealed class NativeInput : TextBox
         return true;
     }
 
+    internal void ReleaseView()
+    {
+        if (owner.Length == 0) return;
+        ReleaseKeys();
+        Cancel();
+        owner = "";
+        Visible = false;
+    }
+
     private void Cancel()
     {
         if (composing) Emit("compositionend", "");

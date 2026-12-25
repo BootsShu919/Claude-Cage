@@ -21,7 +21,7 @@ func managedRoutes(next http.Handler) http.Handler {
 
 func managedAPI(method, path string) bool {
 	switch path {
-	case "/api/claude-accounts", "/api/desktop-instances":
+	case "/api/claude-accounts", "/api/desktop-instances", "/api/notifications/events":
 		return method == http.MethodGet
 	case "/api/project-account":
 		return method == http.MethodGet || method == http.MethodPost

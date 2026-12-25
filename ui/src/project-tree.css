@@ -1,0 +1,49 @@
+.pool-tree { min-width: 0; }
+.pool-tree > .ssh-list-heading { display: flex; justify-content: space-between; align-items: center; }
+.pool-heading, .pool-target, .pool-browser, .pool-create, .pool-steps, .pool-controls, .pool-indicator {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
+}
+.pool-heading { gap: 1px; border-radius: 8px; min-height: 36px; }
+.pool-heading:hover, .pool-heading:focus-within, .pool-browser:hover, .pool-browser[aria-current="true"] { background: var(--hover); }
+.pool-tree .pool-target, .pool-browser, .pool-tree .pool-create {
+  border: 0; box-shadow: none; background: transparent; text-align: start; justify-content: flex-start;
+  color: inherit; min-height: 34px; padding: 5px 4px;
+}
+.pool-target { flex: 1; }
+.pool-heading svg, .pool-browser svg { flex: none; }
+.pool-target strong, .pool-indicator span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.pool-target small, .pool-browser small, .pool-indicator small { color: var(--muted); margin-inline-start: auto; white-space: nowrap; }
+.pool-target small[data-live]::before, .pool-browser small::before { content: "●"; color: #398755; font-size: 10px; margin-inline-end: 4px; }
+.pool-tree .pool-browser { margin-inline-start: 28px; width: calc(100% - 32px); }
+.pool-browser { border-radius: 8px; width: 100%; padding-inline: 12px; }
+.sidebar-project .pool-browser {
+  position: relative; width: calc(100% - 25px); margin-inline-start: 25px; padding-inline: 9px;
+  color: var(--sidebar-ink); font-weight: 400; min-height: 38px; gap: 9px;
+}
+.sidebar-project .pool-browser::before {
+  content: ""; position: absolute; inset-inline-start: -9px; top: -5px; bottom: 0;
+  border-inline-start: 1px solid var(--line-subtle);
+}
+.sidebar-project .pool-browser svg { color: var(--muted); }
+.sidebar-project .pool-browser:hover { background: var(--hover); }
+.pool-browser[aria-current="true"] { background: var(--selected); }
+.pool-tree .pool-target:hover { background: transparent; }
+.pool-activity { color: var(--muted); font-size: .8rem; white-space: nowrap; }
+.pool-activity::before { content: "●"; margin-inline-end: 4px; color: #398755; font-size: 10px; }
+.pool-heading .icon-button { flex: none; width: 23px; height: 28px; }
+.pool-edit { display: grid; gap: 16px; min-width: 0; }
+.pool-edit label { display: grid; gap: 6px; }
+.pool-edit button { justify-self: start; max-width: 100%; white-space: normal; height: auto; min-height: 34px; overflow-wrap: anywhere; }
+.pool-edit p { margin: 0; color: var(--muted); line-height: 1.6; }
+.pool-edit [role="alert"] { color: var(--danger); }
+.pool-steps, .pool-controls { flex-wrap: wrap; }
+.pool-steps { font-size: .88rem; }
+.pool-budget { display: grid; grid-template-columns: repeat(auto-fit,minmax(136px,1fr)); gap: 12px; font-size: .87rem; }
+.pool-budget span { padding: 12px; border: 1px solid var(--line); border-radius: 9px; color: var(--muted); }
+.pool-budget strong { display: block; margin-top: 6px; color: var(--strong); font-variant-numeric: tabular-nums; }
+.status-bar .pool-indicator { max-width: min(26vw, 270px); }
+.client-toolbar .pool-launch { margin-inline-start: auto; }
+.client-toolbar .pool-launch + .ssh-fallback { margin-left: 0; }
+.client-toolbar .pool-launch, .client-toolbar .ssh-fallback { flex-shrink: 0; }
+@media (max-width: 640px) { .client-toolbar .client-toolbar-hint { display: none; } }
+.client-stage[data-switching] { pointer-events: none; }

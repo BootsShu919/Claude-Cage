@@ -175,6 +175,11 @@ func (s *Server) dispatchGuestNotification(raw guestChannelEvent) bool {
 			workspaceName = base
 		}
 	}
+	if s.managedProject() {
+		// The trusted shell supplies the foreground project label. Never
+		// send its directory name, conversation ID or title to a banner.
+		workspaceName, title, sharedID = "", "", ""
+	}
 	published := s.notifications.publish(notificationEvent{
 		ID:            raw.ID,
 		Kind:          raw.Event,

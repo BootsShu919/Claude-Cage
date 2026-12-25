@@ -436,6 +436,22 @@ func run() int {
 		return managed.Updater().Run(path, args[1:], os.Stdout)
 	}
 	connectionID := ""
+	if args[0] == "project-folder" {
+		if len(args) != 5 || args[1] != "--json" || args[2] == "" || !filepath.IsAbs(args[4]) {
+			return fail(fmt.Errorf("invalid project folder request"))
+		}
+		rev, e := strconv.ParseUint(args[3], 10, 64)
+		if e != nil {
+			return fail(e)
+		}
+		ref, e := desktopclient.GrantProjectFolder(path, args[2], rev, args[4])
+		if e != nil {
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "error", "message": e.Error()})
+			return 1
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"folder_ref": ref})
+		return 0
+	}
 	if (args[0] == "clipboard-files" || args[0] == "upload-files" || args[0] == "browser-file" || args[0] == "desktop-file" || args[0] == "share-project") && len(args) >= 3 && args[2] == "--connection" {
 		if len(args) < 4 || args[3] == "" {
 			return fail(fmt.Errorf("missing file connection identity"))

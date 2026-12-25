@@ -2,11 +2,45 @@ package desktopclient
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"net/url"
+	"path/filepath"
 	"time"
 
 	sp "github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
+
+// GrantProjectFolder is used only by the native directory picker. It can
+// operate without a selected workload. Do not relax NativeFiles.bind.
+func GrantProjectFolder(config, generation string, revision uint64, dir string) (string, error) {
+	entry := DesktopConfigPath(config)
+	c, err := ConnectController(filepath.Dir(entry))
+	if err != nil {
+		return "", err
+	}
+	defer c.Close()
+	if generation == "" || !c.Launch.DesktopGateway || c.Launch.ClientOnly || !SameControllerConfig(c.Launch.ConfigPath, entry) {
+		return "", errProjectAccess
+	}
+	u, err := url.Parse(c.Launch.URL)
+	if err != nil {
+		return "", errProjectAccess
+	}
+	if status, e := c.Call("POST", "/api/session", map[string]string{"token": u.Fragment}, nil); e != nil || status != http.StatusOK {
+		return "", errProjectAccess
+	}
+	c.SetTrustedViewCookie(u)
+	var result struct {
+		Ref string `json:"folder_ref"`
+	}
+	body := map[string]any{"token": c.Record.Token, "connection_id": generation, "revision": revision, "workspace": dir}
+	status, e := c.Call("POST", "/api/client/project-envs/grant", body, &result)
+	if e != nil || status != http.StatusOK || result.Ref == "" {
+		return "", errors.New("项目目录或连接已变化，请重新选择文件夹")
+	}
+	return result.Ref, nil
+}
 
 // Only the launcher's private channel can turn a native folder choice into
 // a browser reference. Never send the path, file identity or token back.

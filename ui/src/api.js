@@ -139,6 +139,16 @@ async function suspendBeforeQuit(context) {
 export async function native(action, extra = {}) {
   const context = getClientContext();
   const connection = context.connection_id;
+  if (context.project_id) {
+    // Desktop file operations use the dedicated mounted directory.
+    // Explicit text paste remains available without ambient clipboard sync.
+    if (action === "clipboardReadContent") return { text: await native("clipboardRead") };
+    if (["clipboardSyncRead", "clipboardSyncWrite", "chooseUploadFiles", "uploadHostFiles", "shareLocalProject",
+        "desktopFileAction", "saveBrowserDownload", "browserDownloadAction"].includes(action) ||
+        (action === "chooseFolder" && extra.purpose !== "environmentStorage")) {
+      throw new Error(translate("隔离项目不允许本机文件桥接"));
+    }
+  }
   if (action === "quitNow") {
     try { await suspendBeforeQuit(context); }
     catch (error) { if (!(error instanceof WorkbenchUnreachable)) throw error; }

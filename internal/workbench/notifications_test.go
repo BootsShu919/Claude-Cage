@@ -175,3 +175,23 @@ func TestSameConnectionsIgnoresOrder(t *testing.T) {
 		t.Fatal("connection set comparison is wrong")
 	}
 }
+
+func TestProjectTreeNotificationPrivacy(t *testing.T) {
+	s, _ := identityPair(t)
+	s.terminals.sessions = map[string]*terminalSession{
+		"terminal": {id: "terminal", title: "private title", connectionID: "guest", sharedID: "private transcript", workspace: "private-folder", kind: "claude"},
+	}
+	ch, done := s.notifications.subscribe()
+	defer done()
+	if !s.dispatchGuestNotification(guestChannelEvent{ID: "sample", Event: "approval_requested", Connection: "guest"}) {
+		t.Fatal("event lost")
+	}
+	select {
+	case event := <-ch:
+		if event.TerminalID != "terminal" || event.Kind != "approval_requested" || event.CLISessionID != "" || event.TerminalTitle != "" || event.WorkspaceName != "" {
+			t.Fatal("sensitive notification")
+		}
+	default:
+		t.Fatal("missing notification")
+	}
+}

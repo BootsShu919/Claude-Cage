@@ -1,5 +1,23 @@
 using Cage.Windows;
 
+if (args.Length == 0)
+{
+    var projectView = new DesktopView();
+    projectView.Bind("A1", true);
+    foreach (var action in new[] { "clipboardSyncRead", "clipboardSyncWrite", "clipboardReadContent", "uploadHostFiles", "chooseUploadFiles", "desktopFileAction", "chooseFolder" })
+        if (projectView.Allows(action, "A1", "")) throw new Exception("Unexpected project bridge: " + action);
+    foreach (var action in new[] { "clipboardRead", "clipboardWrite", "showNotification", "chooseProjectFolder", "remoteInput" })
+        if (!projectView.Allows(action, "A1", "") || projectView.Allows(action, "B", "")) throw new Exception("Unexpected connection for " + action);
+    projectView.Suspend("A1", true);
+    if (projectView.Allows("clipboardRead", "A1", "") || projectView.Allows("resumeView", "B", "")) throw new Exception("Pending switch leaked");
+    projectView.Suspend("A1", false);
+    if (!projectView.Allows("remoteInput", "A1", "")) throw new Exception("Switch rollback failed");
+    projectView.Reset();
+    projectView.Bind("A2", false);
+    if (projectView.Allows("uploadHostFiles", "A1", "") || !projectView.Allows("uploadHostFiles", "A2", "")) throw new Exception("Old selection reused");
+    Console.WriteLine("Windows project view scope passed.");
+}
+
 if (args is ["--install-update"])
 {
     Environment.ExitCode = await UpdateInstaller.Run();

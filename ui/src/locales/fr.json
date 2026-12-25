@@ -3869,5 +3869,18 @@
   "请在 Firefox 中登录并自行核对。Cage 不读取邮件或验证码。": "Connectez-vous dans Firefox et vérifiez votre adresse. Cage ne lit ni vos e-mails ni vos codes.",
   "邮箱服务网址": "Adresse du webmail",
   "我已登录并核对邮箱": "Je me suis connecté et j’ai vérifié mon adresse",
-  "重新核验 Code 身份": "Revérifier l’identité Code"
+  "重新核验 Code 身份": "Revérifier l’identité Code",
+  "新建隔离项目": "Nouveau projet isolé",
+  "已归档": "Archivés",
+  "恢复": "Restaurer",
+  "磁盘可用 / 最低": "Disque libre / minimum",
+  "虚拟机内存预算 / 最低": "Mémoire pour la VM / minimum",
+  "创建并进入": "Créer et ouvrir",
+  "选择项目专属文件夹": "Choisir un dossier dédié",
+  "仅此文件夹会与 Cage 共享。请选择具体项目。": "Choisissez un projet. Seul ce dossier sera partagé avec Cage.",
+  "归档保留项目文件、账号和出口登记。": "Les fichiers, le compte et la réservation IP sont conservés.",
+  "原共享环境": "Environnement partagé initial",
+  "。仅停止所选项目，未保存的工作可能丢失。": ". Seul ce projet sera arrêté. Les modifications non enregistrées risquent d’être perdues.",
+  "请先进入该项目解锁，再停止环境。": "Ouvrez et déverrouillez ce projet avant de l’arrêter.",
+  "隔离项目不允许本机文件桥接": "Le transfert de fichiers locaux est désactivé pour les projets isolés."
 }

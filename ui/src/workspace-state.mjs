@@ -1,3 +1,4 @@
+import { clientStorageKey } from "./client-context.mjs";
 export function readLocal(key, fallback) {
   try {
     return JSON.parse(localStorage.getItem(key)) ?? fallback;
@@ -131,7 +132,7 @@ export function projectSaveOpens(mode, editing) {
 
 export function rememberClientProjectName(share) {
   if (!clientMount.test(share.guest_path)) return;
-  try { sessionStorage.setItem(share.guest_path, folderName(share.path)); }
+  try { sessionStorage.setItem(clientStorageKey(share.guest_path), folderName(share.path)); }
   catch { /* The mount is usable without browser storage. */ }
 }
 
@@ -141,7 +142,7 @@ export function projectGroups(status) {
 
 export function projectName(path, groups = [], fallback = "新项目") {
   if (clientMount.test(path)) {
-    try { return sessionStorage.getItem(path) || "本机共享项目"; }
+    try { return sessionStorage.getItem(clientStorageKey(path)) || "本机共享项目"; }
     catch { return "本机共享项目"; }
   }
   const group = groups.find(item => item.workspace === path || item.folders.includes(path));
