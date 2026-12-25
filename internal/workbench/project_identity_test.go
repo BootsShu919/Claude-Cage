@@ -195,6 +195,102 @@ func TestProjectIdentityBinding(t *testing.T) {
 	}
 }
 
+func TestProjectIdentityCorrection(t *testing.T) {
+	a, b := identityPair(t)
+	ctx := t.Context()
+	p, err := a.enrollProject("typo@example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := testProjectMail(t, b, "taken@example.org")
+	req := projectAccountRequest{Action: "mail", Account: p.Account.ID, Browser: p.Account.BrowserInstanceID, URL: "https://mail.example.org/"}
+	if err := a.changeProjectAccount(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	req.Action, req.Previous, req.Email = "correct", p.Expected, "Fixed@Example.org"
+	for _, key := range []string{"badEmail", "duplicate", "browser", "account", "previous", "same"} {
+		bad := req
+		switch key {
+		case "badEmail":
+			bad.Email = "not an email"
+		case "duplicate":
+			bad.Email = q.Expected
+		case "browser":
+			bad.Browser = q.Account.BrowserInstanceID
+		case "account":
+			bad.Account = q.Account.ID
+		case "previous":
+			bad.Previous = "stale@example.org"
+		case "same":
+			bad.Email = p.Expected
+		}
+		if a.changeProjectAccount(ctx, bad) == nil {
+			t.Fatal("accepted", key)
+		}
+	}
+	if err := a.changeProjectAccount(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.projectIdentity()
+	if err != nil || n.Expected != "fixed@example.org" || n.Account.ID != p.Account.ID || n.Account.BrowserInstanceID != p.Account.BrowserInstanceID ||
+		!n.MailOpened.IsZero() || !n.Confirmed.IsZero() || n.Subject != "" || n.Correction != "" {
+		t.Fatal("invalid correction", err)
+	}
+	req.Email = "again@example.org"
+	if a.changeProjectAccount(ctx, req) == nil {
+		t.Fatal("stale correction")
+	}
+	req.Action, req.Email = "confirm", n.Expected
+	if a.changeProjectAccount(ctx, req) == nil {
+		t.Fatal("reused previous mail opening")
+	}
+	if _, err := b.enrollProject(n.Expected); !errors.Is(err, errProjectDuplicate) {
+		t.Fatal("missing reservation", err)
+	}
+	if _, err := b.enrollProject(p.Expected); !errors.Is(err, errProjectChoice) {
+		t.Fatal("old reservation retained", err)
+	}
+	testProjectMail(t, a, n.Expected)
+	req.Action, req.Previous, req.Email = "correct", n.Expected, "again@example.org"
+	if a.changeProjectAccount(ctx, req) == nil {
+		t.Fatal("changed confirmed registration")
+	}
+	if saved, err := b.projectIdentity(); err != nil || saved.Expected != q.Expected || saved.Confirmed != q.Confirmed {
+		t.Fatal("peer changed")
+	}
+}
+
+func TestProjectIdentityCorrectionInterrupted(t *testing.T) {
+	a, _ := identityPair(t)
+	p, err := a.enrollProject("before@example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.MailOpened = time.Now().UTC()
+	p.Correction = "after@example.org"
+	if err := a.writeProjectIdentity(p); err != nil {
+		t.Fatal(err)
+	}
+	r, err := projectMailClaims(a.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := a.readProjectIdentity(r); err != nil || got.Expected != p.Expected || got.MailOpened.IsZero() {
+		t.Fatal("before reservation commit", err)
+	}
+	next := p
+	next.Expected = p.Correction
+	r.Claims[p.Project] = next.claim()
+	if got, err := a.readProjectIdentity(r); err != nil || got.Expected != next.Expected || !got.MailOpened.IsZero() {
+		t.Fatal("after reservation commit", err)
+	}
+	next.Expected = "unknown@example.org"
+	r.Claims[p.Project] = next.claim()
+	if _, err := a.readProjectIdentity(r); err == nil {
+		t.Fatal("unrelated reservation accepted")
+	}
+}
+
 func TestProjectIdentityLoginScope(t *testing.T) {
 	a, b := identityPair(t)
 	p := testProjectMail(t, a, "a@example.org")

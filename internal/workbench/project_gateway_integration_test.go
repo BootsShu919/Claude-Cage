@@ -227,13 +227,22 @@ func TestProjectGatewayExecutable(t *testing.T) {
 	startA := time.Since(cold)
 	createAccount("Test-A")
 	type projectAccountView struct {
-		Expected string `json:"expected"`
-		Account  string `json:"account_id"`
-		Browser  string `json:"browser_id"`
-		Bound    bool   `json:"bound"`
+		Expected    string `json:"expected"`
+		Account     string `json:"account_id"`
+		Browser     string `json:"browser_id"`
+		Bound       bool   `json:"bound"`
+		Correctable bool   `json:"can_correct"`
 	}
 	var first, retry, second projectAccountView
-	call("project-account", map[string]string{"action": "register", "email": "Test-A@example.org"}, &first, 200)
+	var draft projectAccountView
+	call("project-account", map[string]string{"action": "register", "email": "typo@example.org"}, &draft, 200)
+	correction := map[string]string{"action": "correct", "previous_email": draft.Expected, "email": "Test-A@example.org", "account_id": draft.Account, "browser_id": draft.Browser}
+	call("project-account", correction, &first, 200)
+	if !draft.Correctable || !first.Correctable || draft.Account != first.Account || draft.Browser != first.Browser {
+		t.Fatal("correction changed the project account or browser")
+	}
+	correction["email"] = "stale@example.org"
+	call("project-account", correction, nil, 409)
 	call("project-account", map[string]string{"action": "register", "email": "test-a@example.org"}, &retry, 200)
 	if first != retry || first.Expected != "test-a@example.org" || first.Bound || !validClaudeID(first.Account) || !validClaudeID(first.Browser) {
 		t.Fatal("unstable pending account")

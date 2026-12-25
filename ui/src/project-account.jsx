@@ -21,6 +21,7 @@ export function ProjectAccount({ ready, busy, paused, onSafety, login, enrollmen
   const { connection_id: connection, project_id: project } = context;
   const [state, setState] = useState(null);
   const [email, setEmail] = useState("");
+  const [editing, setEditing] = useState("");
   const [url, setURL] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -32,7 +33,10 @@ export function ProjectAccount({ ready, busy, paused, onSafety, login, enrollmen
       try {
         assertConnection(connection);
         const view = await api("/project-account");
-        if (live && acceptsProjectView(view, context, getClientContext())) setState(view);
+        if (live && acceptsProjectView(view, context, getClientContext())) {
+          setState(view);
+          setEditing(old => old === view.expected ? old : "");
+        }
       } catch (e) {
         if (live) {
           setState(null);
@@ -60,12 +64,18 @@ export function ProjectAccount({ ready, busy, paused, onSafety, login, enrollmen
       const view = await api("/project-account", {
         action, account_id: state.account_id, browser_id: state.browser_id,
         ...(action === "register" && { email }),
+        ...(action === "correct" && { email, previous_email: editing }),
         ...(action === "mail" && { url }),
         ...(action === "confirm" && { email: state.expected }),
       });
       assertConnection(connection);
       if (!acceptsProjectView(view, context, getClientContext(), state)) return;
       setState(view);
+      if (action === "correct") {
+        setEditing("");
+        setEmail("");
+        setURL("");
+      }
       if (action === "mail") await focus({ desktop_instance_id: view.browser_id });
       else await refresh();
     } catch (e) {
@@ -74,24 +84,38 @@ export function ProjectAccount({ ready, busy, paused, onSafety, login, enrollmen
       setPending(false);
     }
   };
-  const { confirmed, verified, canConfirm, canAuthorize, needsRepair } = projectAccountState(state);
+  const { confirmed, verified, canConfirm, canAuthorize, needsRepair, canCorrect } = projectAccountState(state);
+  const correcting = canCorrect && editing === state.expected;
   return <section className="project-account" aria-busy={pending}>
     {paused && <button onClick={onSafety}>{tr("恢复联网")} · {tr("网络与隔离检查")}</button>}
     {error && <p role="alert">{error}</p>}
     {state && <>
       <section>
         <h2><Globe2 size={18} />{tr("账号浏览器")} · Firefox</h2>
-        {state.expected ? <>
+        {state.expected && !correcting ? <>
           <p dir="auto">{state.expected}</p>
           <button disabled={unavailable} onClick={() => run("browser")}>{tr("打开浏览器")}</button>
-        </> : <form onSubmit={e => { e.preventDefault(); void run("register"); }}>
+          {canCorrect && <button disabled={disabled} onClick={() => {
+            setEmail(state.expected);
+            setEditing(state.expected);
+            setError("");
+          }}>{tr("更正邮箱")}</button>}
+        </> : <form onSubmit={e => { e.preventDefault(); void run(correcting ? "correct" : "register"); }}>
           <label>{tr("Claude 注册邮箱")}<input type="email" required autoComplete="off" value={email}
-            placeholder="name@example.com" onChange={e => setEmail(e.target.value)} /></label>
-          <p>{tr("每个项目仅绑定一个邮箱。更换账号请新建项目。")}</p>
-          <button className="primary" disabled={disabled || !email.trim()}>{tr("保存")}</button>
+            disabled={disabled} placeholder="name@example.com" onChange={e => setEmail(e.target.value)} /></label>
+          <p>{correcting ? tr("Firefox 会保留登录状态。保存后请重新打开邮箱，核对当前账号。")
+            : tr("首次确认前，可在「Claude 账号管理」更正邮箱。确认后如需更换账号，请新建项目。")}</p>
+          <button className="primary" disabled={disabled || !email.trim() || (correcting && email.trim() === editing)}>
+            {tr("保存")}
+          </button>
+          {correcting && <button type="button" disabled={disabled} onClick={() => {
+            setEditing("");
+            setEmail("");
+            setError("");
+          }}>{tr("取消")}</button>}
         </form>}
       </section>
-      {state.expected && <>
+      {state.expected && !correcting && <>
         <section>
           <h2><Mail size={18} />{tr("邮箱登录")}</h2>
           <p>{confirmed ? tr("用户已确认邮箱") + " · " + new Date(state.confirmed).toLocaleString() : tr("等待登录")}</p>

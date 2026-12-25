@@ -85,7 +85,7 @@ function Enrollment({ context, children }) {
       <label>{tr("Claude 注册邮箱")}
         <input type="email" autoComplete="off" required placeholder="name@example.com" value={email} onChange={e => setEmail(e.target.value)}/>
       </label>
-      <p>{tr("每个项目仅绑定一个邮箱。更换账号请新建项目。")}</p>
+      <p>{tr("首次确认前，可在「Claude 账号管理」更正邮箱。确认后如需更换账号，请新建项目。")}</p>
       <ProjectBudget budget={pool?.budget}/>
       <button className="primary" disabled={busy || !email.trim()}>{tr("保存")} · {tr("系统与存储")}</button>
     </form> : !error && <p>{tr("正在读取环境状态")}</p>}

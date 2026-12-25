@@ -32,6 +32,7 @@ type projectIdentity struct {
 	Version    int           `json:"version"`
 	Project    string        `json:"project"`
 	Expected   string        `json:"expected"`
+	Correction string        `json:"pending_correction,omitempty"`
 	MailOpened time.Time     `json:"mail_opened,omitzero"`
 	Confirmed  time.Time     `json:"confirmed,omitzero"`
 	Subject    string        `json:"subject,omitempty"`
@@ -78,6 +79,10 @@ func projectEmail(raw string) string {
 }
 func (p projectIdentity) claim() projectMailClaim {
 	return projectMailClaim{claudeIdentityHash(p.Expected, ""), p.Account.ID, p.Account.BrowserInstanceID}
+}
+func (p projectIdentity) canCorrect() bool {
+	return p.Expected != "" && p.Confirmed.IsZero() && p.Subject == "" &&
+		p.Account.Status == "signed_out" && p.Account.CheckedAt == 0
 }
 func (p projectIdentity) roster() claudeAccountList {
 	l := claudeAccountList{Accounts: []claudeAccount{}, DefaultDesktopRemoved: true, Scheduling: claudeScheduling{Mode: "sequential", SwitchPolicy: "wait", ManualUsageOnly: true}}
@@ -154,6 +159,18 @@ func (s *Server) readProjectIdentity(r projectMailRegistry) (projectIdentity, er
 		}
 		return projectIdentity{}, errProjectIdentity
 	}
+	// The shared reservation is the commit point. A crash on either side of
+	// that write leaves the private record readable using the matching address.
+	if p.Correction != "" {
+		if !p.canCorrect() || projectEmail(p.Correction) != p.Correction || p.Expected == p.Correction ||
+			p.Expected == "" || projectEmail(p.Expected) != p.Expected {
+			return projectIdentity{}, errProjectIdentity
+		}
+		if p.claim() != claim {
+			p.Expected, p.MailOpened = p.Correction, time.Time{}
+		}
+		p.Correction = ""
+	}
 	a := p.Account
 	if err != nil || !exists || host.CheckPrivateFile(path) != nil || p.Version != 1 || p.Project != id ||
 		p.Expected == "" || projectEmail(p.Expected) != p.Expected || p.claim() != claim ||
@@ -193,6 +210,66 @@ func (s *Server) writeProjectIdentity(p projectIdentity) error {
 	}
 	return durable.SyncDir(s.profile)
 }
+
+// Only an unconfirmed registration can be corrected. Retain the same project,
+// browser and guest, and invalidate the previous webmail acknowledgement flow.
+func (s *Server) correctProjectEmail(in projectAccountRequest) error {
+	email := projectEmail(in.Email)
+	if email == "" {
+		return errors.New("请输入有效的 Claude 注册邮箱")
+	}
+	s.claudeAccounts.mu.Lock()
+	defer s.claudeAccounts.mu.Unlock()
+	root := sp.PoolRoot(s.profile)
+	lock, err := sp.IdentityLease(root)
+	if err != nil {
+		return errJobBusy
+	}
+	defer lock.Close()
+	lease, err := sp.Lease(s.profile, false)
+	if err != nil {
+		return errJobBusy
+	}
+	defer lease.Close()
+	r, err := projectMailClaims(s.profile)
+	if err != nil {
+		return err
+	}
+	p, err := s.readProjectIdentity(r)
+	if err != nil {
+		return err
+	}
+	if !p.canCorrect() || p.Expected != in.Previous || p.Account.ID != in.Account ||
+		p.Account.BrowserInstanceID != in.Browser {
+		return errors.New("邮箱登记已变更或已确认，请刷新账号管理页")
+	}
+	if _, e := os.Lstat(filepath.Join(s.profile, projectIdentityMarker)); !os.IsNotExist(e) {
+		return errProjectIdentity
+	}
+	if email == p.Expected {
+		return errors.New("请输入与原登记不同的邮箱")
+	}
+	next := p
+	next.Expected, next.MailOpened = email, time.Time{}
+	claim := next.claim()
+	for _, other := range r.Claims {
+		if other.Digest == claim.Digest {
+			return errProjectDuplicate
+		}
+	}
+	p.Correction = email
+	if err := s.writeProjectIdentity(p); err != nil {
+		return err
+	}
+	r.Claims[p.Project] = claim
+	r.Sum = r.checksum()
+	if host.WritePrivateJSON(filepath.Join(root, projectMailFile), r) != nil || durable.SyncDir(root) != nil {
+		return errProjectIdentity
+	}
+	s.desktopCatalogRevision.Add(1)
+	return s.writeProjectIdentity(next)
+}
+
 func (s *Server) enrollProject(raw string) (projectIdentity, error) {
 	var empty projectIdentity
 	email := projectEmail(raw)

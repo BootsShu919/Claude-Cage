@@ -12,11 +12,12 @@ import (
 )
 
 type projectAccountRequest struct {
-	Action  string `json:"action"`
-	Email   string `json:"email"`
-	Account string `json:"account_id"`
-	Browser string `json:"browser_id"`
-	URL     string `json:"url"`
+	Action   string `json:"action"`
+	Email    string `json:"email"`
+	Previous string `json:"previous_email"`
+	Account  string `json:"account_id"`
+	Browser  string `json:"browser_id"`
+	URL      string `json:"url"`
 }
 
 func (s *Server) projectAccountAPI(w http.ResponseWriter, r *http.Request) {
@@ -61,6 +62,7 @@ func (s *Server) projectAccountAPI(w http.ResponseWriter, r *http.Request) {
 		"account_id": a.ID, "browser_id": a.BrowserInstanceID,
 		"mail_opened": millis(p.MailOpened), "confirmed": millis(p.Confirmed),
 		"status": a.Status, "checked": a.CheckedAt, "bound": p.Subject != "",
+		"can_correct":  p.canCorrect(),
 		"organization": a.Organization, "login": a.ID != "" && s.claudeLoginActive(a.ID),
 	})
 }
@@ -78,6 +80,11 @@ func (s *Server) changeProjectAccount(ctx context.Context, in projectAccountRequ
 		return errProjectChoice
 	}
 	switch in.Action {
+	case "correct":
+		if s.claudeLoginActive(in.Account) {
+			return errProjectChoice
+		}
+		return s.correctProjectEmail(in)
 	case "mail":
 		u, e := url.Parse(in.URL)
 		if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {

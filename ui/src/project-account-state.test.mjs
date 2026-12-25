@@ -2,6 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { acceptsProjectView, projectAccountState } from "./project-account-state.mjs";
 
+test("correction is restricted to an unconfirmed registration on supported servers", () => {
+  const pending = { expected: "typo@example.org", can_correct: true, mail_opened: 1 };
+  assert.equal(projectAccountState(pending).canCorrect, true);
+  for (const patch of [{ expected: "" }, { can_correct: undefined }, { confirmed: 3 }, { login: true }, { bound: true }]) {
+    assert.equal(projectAccountState({ ...pending, ...patch }).canCorrect, false);
+  }
+  assert.equal(projectAccountState(null).canCorrect, false);
+});
+
 test("a delayed account reply cannot target another connection, project or Firefox", () => {
   const ctx = { project_id: "A", connection_id: "first" };
   const view = { project_id: "A", account_id: "one", browser_id: "browser" };

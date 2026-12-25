@@ -10,6 +10,7 @@ export function projectAccountState(view) {
   const confirmed = view?.confirmed > 0;
   return {
     confirmed,
+    canCorrect: Boolean(view?.can_correct && view.expected && !confirmed && !view.bound && !view.login),
     canConfirm: view?.mail_opened > 0,
     canAuthorize: confirmed && !view.login,
     verified: Boolean(confirmed && view.bound && view.status === "ready" && view.checked > 0),
