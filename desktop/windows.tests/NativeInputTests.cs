@@ -208,6 +208,28 @@ internal static class NativeInputTests
             owner, operation = "caret", x = 0, y = 0, height = 24,
         }), web, 1, out returnedFocus), "a released owner must not update native input");
         Check(!returnedFocus, "a stale owner must not confirm focus return");
+        // Switch projects with a shortcut held and an uncommitted IME
+        // composition. A delayed WM_IME_ENDCOMPOSITION must not reach B.
+        var wndProc = typeof(NativeInput).GetMethod("WndProc", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        void ImeMessage(int msg) => wndProc.Invoke(input, [Message.Create(input.Handle, msg, IntPtr.Zero, IntPtr.Zero)]);
+        bool Activate(string id) => input.ProcessRequest(JsonSerializer.SerializeToElement(new {
+            owner = id, operation = "activate", x = 0, y = 0, height = 24,
+        }), web, 1, out _);
+        Check(Activate(owner), "A input activation failed");
+        events.Clear();
+        down.Invoke(input, [new KeyEventArgs(Keys.Left | Keys.Control)]);
+        ImeMessage(0x10d);
+        input.ReleaseView();
+        Check(events.Select(e => e["kind"]).SequenceEqual(new[] { "keydown", "compositionstart", "keyup", "compositionend" }) &&
+              events.All(e => Equals(e["owner"], owner)) && Equals(events.Last()["text"], ""),
+              "suspension must release A's shortcut and cancel composition");
+        events.Clear();
+        var next = Guid.NewGuid().ToString();
+        Check(Activate(next), "B input activation failed");
+        ImeMessage(0x10e);
+        up.Invoke(input, [new KeyEventArgs(Keys.Left)]);
+        Check(events.Count == 0, "B received a stale IME or key release");
+        input.ReleaseView();
         Console.WriteLine($"Windows native input: {assertions} assertions passed; CapsLock on/off, Shift combinations, printable/command down/up, window switch, thread state restored.");
     }
 

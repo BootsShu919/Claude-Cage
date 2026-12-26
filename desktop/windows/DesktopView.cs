@@ -8,6 +8,7 @@ internal sealed class DesktopView
     private string connection = "";
     private bool managed;
     public bool Suspended { get; private set; }
+    public bool AllowsMicrophone => !managed && !Suspended;
 
     public void Reset()
     {

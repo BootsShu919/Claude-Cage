@@ -4,6 +4,7 @@ if (args.Length == 0)
 {
     var projectView = new DesktopView();
     projectView.Bind("A1", true);
+    if (projectView.AllowsMicrophone) throw new Exception("Managed microphone enabled");
     foreach (var action in new[] { "clipboardSyncRead", "clipboardSyncWrite", "clipboardReadContent", "uploadHostFiles", "chooseUploadFiles", "desktopFileAction", "chooseFolder" })
         if (projectView.Allows(action, "A1", "")) throw new Exception("Unexpected project bridge: " + action);
     foreach (var action in new[] { "clipboardRead", "clipboardWrite", "showNotification", "chooseProjectFolder", "remoteInput" })
@@ -14,6 +15,10 @@ if (args.Length == 0)
     if (!projectView.Allows("remoteInput", "A1", "")) throw new Exception("Switch rollback failed");
     projectView.Reset();
     projectView.Bind("A2", false);
+    if (!projectView.AllowsMicrophone) throw new Exception("Unmanaged microphone blocked");
+    projectView.Suspend("A2", true);
+    if (projectView.AllowsMicrophone) throw new Exception("Suspended microphone enabled");
+    projectView.Suspend("A2", false);
     if (projectView.Allows("uploadHostFiles", "A1", "") || !projectView.Allows("uploadHostFiles", "A2", "")) throw new Exception("Old selection reused");
     Console.WriteLine("Windows project view scope passed.");
 }

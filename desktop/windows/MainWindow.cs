@@ -19,7 +19,7 @@ internal sealed record SavedAppearance(
     string? Selected,
     string? Danger);
 
-internal sealed class MainWindow : Form
+internal sealed partial class MainWindow : Form
 {
     private WebView2 web = new() { Dock = DockStyle.Fill, Visible = false };
     private readonly NativeInput nativeInput;
@@ -382,7 +382,10 @@ internal sealed class MainWindow : Form
             core.NewWindowRequested += (_, e) => e.Handled = true;
             core.DownloadStarting += (_, e) => e.Cancel = true;
             core.PermissionRequested += (_, e) => {
-                e.State = e.PermissionKind == CoreWebView2PermissionKind.Microphone &&
+                // The same origin hosts successive projects. A grant from a
+                // previous view must not become a profile-wide permission.
+                e.SavesInProfile = false;
+                e.State = desktopView.AllowsMicrophone && e.PermissionKind == CoreWebView2PermissionKind.Microphone &&
                     UpdatePolicy.AllowMicrophonePermission(e.Uri, expectedPort)
                     ? CoreWebView2PermissionState.Allow
                     : CoreWebView2PermissionState.Deny;
@@ -412,7 +415,11 @@ internal sealed class MainWindow : Form
             await core.AddScriptToExecuteOnDocumentCreatedAsync(BridgeScript);
             if (Program.SmokeOutput != null) await core.AddScriptToExecuteOnDocumentCreatedAsync(SmokeDiagnosticsScript);
             webFailed = false;
+#if CAGE_BRIDGE_TEST
+            await RunBridgeTests(core);
+#else
             await Bootstrap(bootstrapOptions);
+#endif
         }
         catch (WebView2RuntimeNotFoundException)
         {
@@ -602,6 +609,7 @@ internal sealed class MainWindow : Form
 
     private object RememberFiles(string[] paths, string connection, long generation)
     {
+        if (generation != documentGeneration) throw new InvalidDataException("文件选择已过期，请重新复制或选择文件");
         if (paths.Length is 0 or > 100) throw new InvalidDataException(InterfaceLanguage.Text("请选择 1 至 100 个文件"));
         foreach (var path in paths)
         {
@@ -615,7 +623,6 @@ internal sealed class MainWindow : Form
         foreach (var key in fileSelections.Where(item => item.Value.Expires <= now).Select(item => item.Key).ToArray()) fileSelections.Remove(key);
         if (fileSelections.Count >= 16) fileSelections.Remove(fileSelections.MinBy(item => item.Value.Expires).Key);
         var selection = Guid.NewGuid().ToString();
-        if (generation != documentGeneration) throw new InvalidDataException("文件选择已过期，请重新复制或选择文件");
         fileSelections[selection] = (paths, now.AddMinutes(10), connection);
         return new { fileSelection = selection, count = paths.Length };
     }

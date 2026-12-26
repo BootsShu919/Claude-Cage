@@ -23,6 +23,15 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(CageBridgeTests)' == 'true'">
+    <AssemblyName>Cage.BridgeTests</AssemblyName>
+    <OutputType>Exe</OutputType>
+    <StartupObject>Cage.Windows.MainWindow</StartupObject>
+    <DefineConstants>$(DefineConstants);CAGE_BRIDGE_TEST</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(CageBridgeTests)' == 'true'">
+    <Compile Include="../windows.bridge-tests/BridgeTests.cs" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
     <EmbeddedResource Include="../../packaging/windows/installation-files.ps1" LogicalName="Cage.InstallationFiles.ps1" />

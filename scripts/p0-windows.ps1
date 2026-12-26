@@ -2,7 +2,7 @@
 # Use a private toolchain for P0. No installer, system PATH change or user profile launch.
 [CmdletBinding()]
 param(
-    [ValidateSet('Check', 'Build', 'Test', 'Controllers', 'Projects', 'Gateway', 'Egress', 'Identity', 'Tree', 'Trial', 'Extended', 'Soak', 'OfflineVM')]
+    [ValidateSet('Check', 'Build', 'Test', 'Controllers', 'Projects', 'Gateway', 'Egress', 'Identity', 'Tree', 'Bridge', 'Trial', 'Extended', 'Soak', 'OfflineVM')]
     [string]$Action = 'Check',
     [string]$SoakExecutable,
     [ValidateRange(0, 1440)][int]$SoakMinutes = 0,
@@ -69,6 +69,11 @@ try {
         Push-Location ui
         try { node scripts/project-tree-smoke.mjs }
         finally { Pop-Location }
+    }
+    if ($Action -eq 'Bridge') {
+        $out = Join-Path $labRoot 'p6-bridge'
+        dotnet build desktop/windows/Cage.Windows.csproj -c Release -p:CageBridgeTests=true -p:RestoreLockedMode=true -p:NuGetAudit=false -o $out
+        & (Join-Path $out 'Cage.BridgeTests.exe')
     }
     if ($Action -eq 'Extended') {
         # CLI fixtures create their own homes and require the generic VM driver.

@@ -215,7 +215,10 @@ internal sealed class NativeInput : TextBox
             ["shiftKey"] = (ModifierKeys & Keys.Shift) != 0, ["metaKey"] = GetKeyState((int)Keys.LWin) < 0 || GetKeyState((int)Keys.RWin) < 0,
             ["modifierCapsLock"] = IsKeyLocked(Keys.CapsLock) };
         var physicalKey = code == "Unidentified" ? key.ToString() : code;
-        if (down) held[physicalKey] = value; else held.Remove(physicalKey);
+        // ReleaseView already sent interrupted key-ups to the previous owner.
+        // A later physical key-up must never be attributed to the next view.
+        if (down) held[physicalKey] = value;
+        else if (!held.Remove(physicalKey)) return;
         publish(value);
     }
 
