@@ -34,6 +34,43 @@ func CommonGuestPackages(packages string) string {
 	return commonHome + packages + "\n" + guestPackages + publishDefaults
 }
 
+// OfflineGuestPackages runs in an unbooted, freshly imaged chroot. APT
+// already installed the signed batch. Check each normal installer request
+// against that batch so a change to the shared selection can't silently drift.
+func OfflineGuestPackages(packages string) string {
+	return "set -euo pipefail\n" + toolInstallFunctions() + `
+export HOME=/tmp/common
+mkdir "$HOME"
+cd "$HOME"
+cage_common_build=1
+cage_offline_build=1
+CLAUDE_CAGE=1
+sudo() { "$@"; }
+cage_apt_get() {
+  [[ $1 != update ]] || return 0
+  [[ $1 == install && $2 == -y && $3 == --no-install-recommends ]]
+  shift 3
+  local pkg
+  for pkg; do
+    dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -qx 'install ok installed' ||
+      dpkg-query -W -f='${Status}' "${pkg}t64" | grep -qx 'install ok installed'
+  done
+}
+cage_install_firefox() { shift; cage_apt_get install -y --no-install-recommends "$@"; cage_firefox_ready; }
+cage_install_tool() {
+  case "$1" in
+    mise) mkdir -p .local/bin; tar -xOzf /payload/mise.tar.gz mise/bin/mise > .local/bin/mise; chmod 755 .local/bin/mise ;;
+    gh|code-server) command -v "$1" ;;
+    *) return 1 ;;
+  esac
+}
+node --version | grep -q '^v24\.'
+command -v npm
+` + packages + "\n" + guestPackages + publishDefaults
+}
+
+func PublicToolPins() string { return toolVersions }
+
 const projectDefaults = `
 # The service scripts can repair missing dependencies on a legacy guest.
 # A new project must fail closed if the common stage is incomplete.
@@ -50,6 +87,7 @@ seed_default zshenv .zshenv 0600
 seed_default zshrc .zshrc 0600
 seed_default user.json .local/share/code-server/User/settings.json 0600
 seed_default machine.json .local/share/code-server/Machine/settings.json 0600
+mkdir -p "$HOME/.config"
 sudo chsh -s /usr/bin/zsh "$(whoami)"
 `
 

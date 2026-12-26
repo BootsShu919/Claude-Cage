@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
@@ -48,6 +49,66 @@ func pair(t *testing.T) (string, [2]testProject) {
 		projects[i] = testProject{profile, dir, filepath.Join(dir, "disk")}
 	}
 	return root, projects
+}
+
+func TestAutoPublish(t *testing.T) {
+	root, p := pair(t)
+	_, r := fixture(t)
+	try := func(ctx context.Context, i int, b Builder) error {
+		ok, err := PrepareWithBuilder(ctx, p[i].profile, p[i].dir, r, false, b)
+		if err == nil && !ok {
+			t.Fatal("unexpected package fallback")
+		}
+		return err
+	}
+	failure := errors.New("audit rejected")
+	if err := try(t.Context(), 0, fake{audit: func(string) error { return failure }}); !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(p[0].disk); !os.IsNotExist(err) {
+		t.Fatal("private disk on failed audit")
+	}
+	built := 0
+	b := fake{audit: func(string) error { built++; return nil }}
+	must(t, try(t.Context(), 0, b))
+	must(t, try(t.Context(), 1, b))
+	if built != 1 {
+		t.Fatal(built)
+	}
+	must(t, Use(t.Context(), root, r, func(Verified) error { return nil }))
+}
+
+func TestAutoPublishWaitCancellation(t *testing.T) {
+	root, p := pair(t)
+	_, r := fixture(t)
+	dir, _, err := location(root, true)
+	must(t, err)
+	lock, _, err := pin(filepath.Join(dir, "publish.lock"), true)
+	must(t, err)
+	defer lock.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	ok, err := PrepareWithBuilder(ctx, p[0].profile, p[0].dir, r, false, fake{})
+	if ok || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("wait not cancelled", err)
+	}
+	if _, err := os.Lstat(p[0].disk); !os.IsNotExist(err) {
+		t.Fatal("disk created while waiting")
+	}
+}
+
+func TestAutoPublishRejectsExistingInvalidVersion(t *testing.T) {
+	root, p := pair(t)
+	_, r := fixture(t)
+	must(t, Publish(t.Context(), root, r, fake{}))
+	must(t, os.WriteFile(filepath.Join(root, "templates-v1", r.key(), "extra"), nil, 0600))
+	b := fake{audit: func(string) error { t.Fatal("replaced existing release"); return nil }}
+	if ok, err := PrepareWithBuilder(t.Context(), p[0].profile, p[0].dir, r, false, b); ok || err == nil {
+		t.Fatal("corrupt version did not block setup")
+	}
+	if _, err := os.Lstat(p[0].disk); !os.IsNotExist(err) {
+		t.Fatal("private disk on integrity failure")
+	}
 }
 
 func TestProjectClone(t *testing.T) {

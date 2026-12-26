@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/lima-vm/lima/v2/pkg/limatype/filenames"
 
@@ -52,6 +53,12 @@ func projectDir(profile string) (string, string, error) {
 // can be supplied by the client. Only a genuinely absent release (or a legacy
 // unfinished installation) may take the normal package installation path.
 func Prepare(ctx context.Context, profile, instance string, r Recipe, resume bool) (bool, error) {
+	return PrepareWithBuilder(ctx, profile, instance, r, resume, nil)
+}
+
+// PrepareWithBuilder publishes on a genuine cache miss only. A second
+// installer waits for the existing publisher without taking its workspace.
+func PrepareWithBuilder(ctx context.Context, profile, instance string, r Recipe, resume bool, b Builder) (bool, error) {
 	root := sp.PoolRoot(profile)
 	dir, scope, err := projectDir(profile)
 	actual, e := sp.Physical(instance)
@@ -76,16 +83,38 @@ func Prepare(ctx context.Context, profile, instance string, r Recipe, resume boo
 			return false, nil
 		}
 	}
-	if _, err = os.Lstat(filepath.Join(root, "templates-v1")); os.IsNotExist(err) {
+	if _, err = os.Lstat(filepath.Join(root, "templates-v1")); b == nil && os.IsNotExist(err) {
 		return false, nil
 	}
-	store, binding, err := location(root, false)
+	store, binding, err := location(root, b != nil)
 	if err != nil {
 		return false, err
 	}
 	version := filepath.Join(store, r.key())
 	if _, err = os.Lstat(version); os.IsNotExist(err) {
-		return false, nil
+		if b == nil {
+			return false, nil
+		}
+		for {
+			err = Publish(ctx, root, r, b)
+			if !errors.Is(err, ErrBusy) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return false, ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+		if err != nil && err != os.ErrExist {
+			return false, err
+		}
+		// Long build. Revalidate both boundaries before touching the destination.
+		ok, err := Prepare(ctx, profile, instance, r, resume)
+		if !ok && err == nil {
+			return false, ErrInvalid
+		}
+		return ok, err
 	}
 	if err != nil || !r.valid() {
 		return false, ErrInvalid

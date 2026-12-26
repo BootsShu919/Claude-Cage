@@ -537,7 +537,7 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 		if err != nil {
 			return err
 		}
-		seeded, err = prepareSeed(ctx, e.cageProfile, inst, resume)
+		seeded, err = prepareSeed(ctx, e.cageProfile, inst, resume, w)
 		return err
 	}) {
 		fmt.Fprintf(e.io.Stderr, "Error: Failed to create base VM. Full log: %s\n", logPath)

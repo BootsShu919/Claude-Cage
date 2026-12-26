@@ -11,7 +11,10 @@ esac
 test "$(ls /sys/class/net | xargs)" = "lo p7nic"
 routes=$(ip route show default && ip -6 route show default)
 test -z "$routes"
-test "$(lsblk -dn -o TYPE | grep -c '^disk$')" = 1
+# The project's memory-reserve service adds RAM-only zram devices on reboot.
+# Keep checking the exact set of persistent disks, including unexpected buses.
+disks=$(lsblk -dn -o NAME,TYPE | awk '$2=="disk" && $1 !~ /^zram[0-9]+$/ {print $1}')
+test "$disks" = vda
 mounts=$(findmnt -rn -o FSTYPE)
 if grep -Eq '^(9p|virtiofs|fuse.sshfs)$' <<<"$mounts"; then false; fi
 test ! -e /dev/sda

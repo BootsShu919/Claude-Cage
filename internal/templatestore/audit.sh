@@ -22,10 +22,17 @@ for d in home tmp var/tmp var/lib/cloud var/lib/dhcp var/lib/NetworkManager var/
         test -z "$entries" || { echo "nonempty $d" >&2; exit 1; }
     fi
 done
+# Debian zsh's completion function is executable source, not shell history.
+# Admit only this regular file at the exact path with the reviewed digest.
+completion=./usr/share/zsh/functions/Completion/Base/_history
+if [ -e "$completion" ] || [ -L "$completion" ]; then
+    test -f "$completion" && test ! -L "$completion" || exit 1
+    test "$(sha256sum < "$completion")" = "f3fb353602774fbd7243a726bb3b848e8436a867cb2f09e00176d5481a9f8c58  -"
+fi
 # Fail even on dangling links. Do not print matched filenames or secrets.
 hits=$(find . -xdev \( -name 'ssh_host_*' -o -name authorized_keys -o -name authorized_keys2 \
     -o -name .ssh -o -name 'id_ed25519*' -o -name 'id_rsa*' -o -name random-seed \
-    -o -name '*.lease' -o -name '*.leases' -o -name '*_history' -o -name .npmrc \
+    -o -name '*.lease' -o -name '*.leases' -o \( -name '*_history' ! -path "$completion" \) -o -name .npmrc \
     -o -name '.claude*' -o -name claude -o -name claude-code -o -name 'anthropic.claude-code*' \
     -o -name .mozilla -o -name profiles.ini -o -name cookies.sqlite -o -name logins.json \
     -o -name browser-password -o -name browser-control.json -o -name 'p7-*' \) -print -quit)

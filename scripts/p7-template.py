@@ -107,18 +107,18 @@ def send(proc, action, **args):
     proc.stdin.flush()
 
 
-def boot(run, guests, phase, target=None, disks=None):
+def boot(run, guests, phase, target=None, disks=None, memory=320):
     procs, results = {}, {}
     start = time.monotonic()
     try:
         for name, (uid, mac) in guests.items():
-            require(space() >= 1400, "host commit reserve too low for another test VM")
+            require(space() >= 1080 + memory, "host commit reserve too low for another test VM")
             prefix = name + "-" + phase
             system = str(disks[name] if disks else name + ".qcow2").replace(",", ",,")
             # Each QEMU has a separate single-port internal hub. No host network backend.
             cmd = [BIN / "qemu-system-x86_64.exe", "-name", name, "-uuid", uid,
                    "-machine", "q35,kernel-irqchip=off", "-accel", "whpx", "-cpu", "qemu64",
-                   "-m", "320", "-smp", "1", "-display", "none", "-monitor", "none",
+                   "-m", str(memory), "-smp", "1", "-display", "none", "-monitor", "none",
                    "-no-reboot", "-serial", "file:" + prefix + ".boot", "-serial", "file:" + prefix + ".log",
                    "-qmp", "stdio", "-netdev", "hubport,id=isolated,hubid=0",
                    "-device", "virtio-net-pci,netdev=isolated,mac=" + mac,
