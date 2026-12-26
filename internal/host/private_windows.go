@@ -8,6 +8,17 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// PrivateDirectory never adopts an existing directory or repairs its ACL.
+// If requested, create only the last component, private from the first instant.
+func PrivateDirectory(path string, create bool) error {
+	if create {
+		if err := mkdirPrivate(path); err != nil && !os.IsExist(err) {
+			return err
+		}
+	}
+	return ownedPrivateDir(path)
+}
+
 func privateSID() (*windows.SID, error) {
 	u, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {

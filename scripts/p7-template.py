@@ -69,7 +69,7 @@ def clone(template, expected, dst):
     stage.rename(dst)
 
 
-def seed(run, name, mac):
+def seed(run, name, mac, audit=None):
     builder = name == "p7-build"
     script = (HERE / ("p7-build.sh" if builder else "p7-probe.sh")).read_text()
     users = [] if builder else [name, name + "-browser"]
@@ -83,6 +83,8 @@ def seed(run, name, mac):
              "meta-data": f"instance-id: {name}\nlocal-hostname: {name}\n".encode(),
              "network-config": json.dumps(network).encode()}
     if builder:
+        if audit:
+            files["audit.sh"] = audit
         files["guestagent"] = AGENT.read_bytes()
         require(hashlib.sha256(files["guestagent"]).hexdigest() == PAYLOAD, "unexpected agent")
     iso = pycdlib.PyCdlib()
@@ -98,7 +100,7 @@ def send(proc, action, **args):
     proc.stdin.flush()
 
 
-def boot(run, guests, phase):
+def boot(run, guests, phase, target=None):
     procs, results = {}, {}
     start = time.monotonic()
     try:
@@ -114,9 +116,11 @@ def boot(run, guests, phase):
                    "-device", "virtio-net-pci,netdev=isolated,mac=" + mac,
                    "-drive", f"file={name}.qcow2,if=virtio,format=qcow2",
                    "-drive", f"file={name}.iso,media=cdrom,readonly=on,format=raw"]
-            if phase == "build":
+            if phase in ("build", "audit"):
+                drive = str(target or "stage.qcow2").replace(",", ",,")
+                mode = ",readonly=on" if phase == "audit" else ""
                 cmd += ["-device", "virtio-scsi-pci,id=scsi0",
-                        "-drive", "file=stage.qcow2,if=none,id=target,format=qcow2"]
+                        "-drive", f"file={drive},if=none,id=target,format=qcow2{mode}"]
             with (run / (prefix + ".qmp")).open("wb") as out:
                 proc = subprocess.Popen(cmd, cwd=run, stdin=subprocess.PIPE, stdout=out, stderr=out,
                                         creationflags=HIDDEN | subprocess.BELOW_NORMAL_PRIORITY_CLASS)
@@ -132,12 +136,12 @@ def boot(run, guests, phase):
                 failure = re.search(r"FAIL (build|probe) line [0-9]+", data)
                 if failure:
                     raise RuntimeError(f"{name} {phase}: {failure[0]}")
-                if phase == "build":
+                if phase in ("build", "audit"):
                     if "ATTACH" in data and not attached:
                         send(proc, "device_add", driver="scsi-hd", bus="scsi0.0",
                              drive="target", serial="p7target")
                         attached = True
-                    if attached and "SEALED" in data:
+                    if attached and ("AUDITED" if phase == "audit" else "SEALED") in data:
                         results[name] = True
                         break
                 require(proc.poll() is None, f"{name} exited before readiness ({phase})")
@@ -151,7 +155,7 @@ def boot(run, guests, phase):
                     results[name] = (machine, key, uid, mac, boot_id)
             time.sleep(.25)
         for name, proc in procs.items():
-            if phase != "build":
+            if phase not in ("build", "audit"):
                 send(proc, "system_powerdown")
             require(proc.wait(timeout=45) == 0, "guest shutdown failed")
         print(phase, round(time.monotonic() - start, 2), "seconds", flush=True)
