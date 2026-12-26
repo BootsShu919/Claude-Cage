@@ -19,9 +19,11 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/env"
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostimage"
 	"github.com/Lee-xeo/Claude-Cage/internal/state"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 	"github.com/Lee-xeo/Claude-Cage/internal/ui"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
@@ -376,11 +378,27 @@ func (e *app) askCodeExtensions(in install) {
 // serving the starts, with its markers, until the new one is complete.
 const building = vmname.Building
 
+// Explicit allowlist. Neither the CLI nor editor extension belongs on a common disk.
+const ProjectPackages = "node,python,firefox,gh,code-server"
+
 // buildBase makes the base template: built as `building` (created, booted,
 // provisioned by the setup script and the user's, stopped), then swapped in
 // for the base and marked as ready. A setup that fails before the swap
 // leaves the base it found.
 func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int) int {
+	project := e.cageProfile != "" && storagepath.Managed(e.cageProfile)
+	var privateSetup string
+	if project {
+		// Never run a leftover setup.sh or a user hook on a managed disk.
+		p, err := guestprofile.Load(e.cageProfile)
+		if err != nil || p == nil || os.Getenv(cage.ConfigEnv) == "" {
+			fmt.Fprintln(e.io.Stderr, "Missing or invalid project guest profile.")
+			return 1
+		}
+		privateSetup = cage.Config{GuestProfile: p}.ProjectSetupScript()
+		in = install{}
+		in.set(strings.Split(ProjectPackages, ",")...)
+	}
 	b, err := e.backend()
 	if err != nil {
 		fmt.Fprintf(e.io.Stderr, "Error: %v\n", err)
@@ -532,16 +550,22 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 		fmt.Fprintln(log, "Installing packages inside VM...")
 	}
 	if !windowed(func(w io.Writer) error {
-		choices := in.exports()
+		choices, body := in.exports(), agentvm.SetupScript
+		if project {
+			body = cage.CommonGuestPackages(body)
+		}
 		prelude := cageInstallEnv()
 		if prelude != "" {
 			// The mirror and transport may change between attempts. Reuse
 			// installed packages only for the same tools, choices and script.
-			revision := sha256.Sum256([]byte(choices + cage.ToolInstallPrelude() + agentvm.SetupScript))
+			revision := sha256.Sum256([]byte(choices + cage.ToolInstallPrelude() + body))
 			prelude += fmt.Sprintf("\nsetup_revision=%x\n", revision)
+			if project {
+				privateSetup += fmt.Sprintf("\nrm -rf -- /var/cache/cage-package-build/%x\n", revision)
+			}
 		}
 		code, err := b.Shell(ctx, building, vm.ShellOpts{Args: []string{"bash", "-l"},
-			Stdin: strings.NewReader(prelude + choices + agentvm.SetupScript), Stdout: w, Stderr: w})
+			Stdin: strings.NewReader(prelude + choices + body), Stdout: w, Stderr: w})
 		if err == nil && code != 0 {
 			err = fmt.Errorf("exit status %d", code)
 		}
@@ -552,8 +576,16 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 		return 1
 	}
 
-	if user, ok := readRegular(e.state.Path("setup.sh")); ok {
-		fmt.Fprintf(e.io.Stdout, "Running custom setup from %s...\n", e.state.Path("setup.sh"))
+	user, ok := privateSetup, project
+	if !project {
+		user, ok = readRegular(e.state.Path("setup.sh"))
+	}
+	if ok {
+		if project {
+			fmt.Fprintln(e.io.Stdout, "Initializing private guest accounts and services...")
+		} else {
+			fmt.Fprintf(e.io.Stdout, "Running custom setup from %s...\n", e.state.Path("setup.sh"))
+		}
 		shell := "zsh"
 		if os.Getenv(cage.ConfigEnv) != "" {
 			// Cage owns this script and its Bash functions. A guest's default
@@ -561,7 +593,9 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 			shell = "bash"
 			// Preserve progress through a failed desktop install, then remove
 			// it before the completed disk is cloned.
-			user += "\n" + `rm -f "$HOME/.cache/workbench/package-setup" "$HOME/.cache/workbench/package-setup.new"` + "\n"
+			if !project {
+				user += "\n" + `rm -f "$HOME/.cache/workbench/package-setup" "$HOME/.cache/workbench/package-setup.new"` + "\n"
+			}
 			// Write the stage before entering the guest so it survives a
 			// killed caller. Avoid recording custom script content or paths.
 			fmt.Fprintln(log, "Starting second-stage guest setup")

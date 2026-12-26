@@ -14,8 +14,13 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
+//go:embed guest-packages.sh
+var guestPackages string
+
 //go:embed guest-setup.sh
-var guestDependencies string
+var guestAccount string
+
+var guestDependencies = guestPackages + guestAccount
 
 //go:embed guest-services.sh
 var guestServices string
@@ -418,6 +423,15 @@ func RequiredToolVersions() map[string]string {
 func ToolsUpdateScript() string { return ToolsUpdateScriptFor(false) }
 
 func ToolsUpdateScriptFor(tls12Compat bool) string {
+	return toolsUpdateScript(tls12Compat, "cage_install_tool claude")
+}
+
+// A general maintenance request must not opt a browser-only project into Code.
+func ProjectToolsUpdateScript(tls12Compat bool) string {
+	return toolsUpdateScript(tls12Compat, `if [ -x "$HOME/.local/bin/claude" ]; then cage_install_tool claude; fi`)
+}
+
+func toolsUpdateScript(tls12Compat bool, code string) string {
 	return "set -euo pipefail\nexport PATH=\"$HOME/.local/bin:$PATH\"\n" + InstallTLS12Prelude(tls12Compat) + aptBootstrapScript(true) + ToolInstallPrelude() + `
 cage_pin_firefox
 cage_apt_get update
@@ -427,7 +441,7 @@ cage_apt_get install -y --no-install-recommends xsettingsd || echo 'xsettingsd i
 cage_install_tool mise
 cage_install_tool gh
 cage_install_tool code-server
-cage_install_tool claude
+` + code + `
 printf 'Cage tool packages are ready; applying browser and editor components.\n'
 `
 }
@@ -441,12 +455,20 @@ func (c Config) EnvironmentScript() string {
 }
 
 func (c Config) StartScript() string {
+	return c.startScript("")
+}
+
+func (c Config) startScript(extra string) string {
 	body := c.EnvironmentScript() + "\n" + componentStartScript()
-	return c.GuestProfile.Linux(markGuestStart(body))
+	return c.GuestProfile.Linux(markGuestStart(body + extra))
 }
 
 func (c Config) SetupScript() string {
-	script := c.GuestProfile.Linux(GuestSetup)
+	return c.renderSetup(GuestSetup)
+}
+
+func (c Config) renderSetup(body string) string {
+	script := c.GuestProfile.Linux(body)
 	if p := c.GuestProfile; p != nil && p.Migration != nil {
 		// Install before the first boot of the persistent disk. Rewriting this
 		// during normal service startup would undo a later device reset.

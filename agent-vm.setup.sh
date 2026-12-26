@@ -268,7 +268,11 @@ fi
 
 if ! setup_done shell; then
   # Set zsh as default shell
-  sudo chsh -s /usr/bin/zsh "$(whoami)"
+  # Managed builds prepare shell defaults in an empty staging home. The
+  # account and its login shell are configured only on the private disk.
+  if [[ ${cage_common_build:-0} != 1 ]]; then
+    sudo chsh -s /usr/bin/zsh "$(whoami)"
+  fi
 
   # Always set the VM prompt and put ~/.local/bin on PATH (mise installs there;
   # Vibe's installer puts `vibe`/`vibe-acp` there too).

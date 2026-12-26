@@ -739,6 +739,13 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 						if e != nil || p.Account.ID != selection.ID || p.Account.BrowserInstanceID != input.browserInstanceID {
 							return nil, errProjectChoice
 						}
+						s.mu.Lock()
+						online := s.ready && !s.closing && s.networkOpenLocked(time.Now())
+						s.mu.Unlock()
+						if !online {
+							return nil, errors.New("请先通过项目网络与隔离检查，再授权 Claude Code")
+						}
+						script = projectCodeLogin + script
 						input.projectLogin = &projectLogin{project: p.Project, account: p.Account.ID, browser: input.browserInstanceID, epoch: epoch, expires: time.Now().Add(10 * time.Minute)}
 						input.sessionEnvID = randomToken()[:32]
 						finished = s.finishProjectLogin
@@ -850,6 +857,9 @@ func (s *Server) readClaudeReportForSubject(ctx context.Context, id, subject, co
 		// If the deadline stops a running SSH client, Wait returns its exit
 		// error. Keep the deadline too so the login panel can explain it.
 		probeErr := classifyAccountProbeError(errors.Join(ctx.Err(), err), stderr)
+		if s.managedProject() && probeErr.message == claudeMissingMessage {
+			probeErr.message = "当前项目尚未安装 Claude Code，请在账号管理中点击「授权 Code」安装并登录。"
+		}
 		diagnostics.Log("warn", "accounts", fmt.Sprintf("guest account report exec failed: exit=%d err=%v stderr=%q", probeErr.exitCode, err, sanitizeAccountNetworkStderr(stderr)))
 		return snapshot, probeErr
 	}
@@ -998,6 +1008,13 @@ func claudeGuestReportCommand(id, subject string) string {
 	}
 	return command
 }
+
+// Older private disks already have Code and no helper. Only an explicitly
+// requested project login may bootstrap it on a new disk.
+const projectCodeLogin = `if [ -f /usr/local/libexec/project-code ]; then
+  /usr/local/libexec/project-code </dev/null || { echo 'CAGE_PROJECT_CODE_INSTALL_FAILED' >&2; exit 1; }
+fi
+`
 
 func managedClaudeTerminalScript(workspace, command, accountID, subject string, login bool, terminalID string) string {
 	if login {

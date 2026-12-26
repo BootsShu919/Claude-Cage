@@ -102,7 +102,7 @@ func parseSetupProgress(line string) *SetupProgress {
 	case "Installing code-server...":
 		return &SetupProgress{Phase: "tools", Label: "正在安装网页编辑器 code-server"}
 	}
-	if strings.HasPrefix(line, "Running custom setup from ") {
+	if line == "Initializing private guest accounts and services..." || strings.HasPrefix(line, "Running custom setup from ") {
 		return &SetupProgress{Phase: "services", Label: "正在配置桌面服务"}
 	}
 	if label := cloudInitAPTLabel(line); label != "" {

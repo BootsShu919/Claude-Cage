@@ -385,6 +385,8 @@ type loginFailure string
 
 func (stage loginFailure) notice() string {
 	switch stage {
+	case "install":
+		return "Claude Code 安装失败，请检查项目网络后重新点击「授权 Code」。"
 	case "callback":
 		return "授权回调未通过，请从原窗口重新授权。"
 	case "exchange":
@@ -406,6 +408,7 @@ var loginErrors = [...]struct {
 	text  string
 	stage loginFailure
 }{
+	{"CAGE_PROJECT_CODE_INSTALL_FAILED", "install"},
 	{loginErrorPrefix + "No authorization code received", "callback"},
 	{loginErrorPrefix + "Invalid state parameter", "callback"},
 	{loginErrorPrefix + "listen EADDRINUSE", "callback"},

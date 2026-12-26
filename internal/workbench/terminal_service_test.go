@@ -404,11 +404,35 @@ type loginTestPTY struct {
 
 func (f loginTestPTY) Wait() error { return f.err }
 
+func TestProjectInstallBeforeLogin(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("requires bash")
+	}
+	for _, tc := range []struct{ bootstrap, want string }{
+		{"", "login"}, // existing disk
+		{"echo install", "install\nlogin"},
+		{"exit 17", "CAGE_PROJECT_CODE_INSTALL_FAILED"},
+	} {
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-s")
+		cmd.Dir = t.TempDir()
+		script := strings.ReplaceAll(projectCodeLogin, "/usr/local/libexec/project-code", "./installer") + "echo login\n"
+		if tc.bootstrap != "" {
+			script = "printf '#!/bin/sh\\n" + tc.bootstrap + "\\n' > installer && chmod +x installer\n" + script
+		}
+		cmd.Stdin = strings.NewReader(script)
+		out, err := cmd.CombinedOutput()
+		if (err != nil) != (tc.bootstrap == "exit 17") || strings.TrimSpace(string(out)) != tc.want {
+			t.Fatalf("unexpected authorization sequence: %v %q", err, out)
+		}
+	}
+}
+
 func TestLoginFailureNotice(t *testing.T) {
 	for _, tc := range []struct {
 		line, want string
 		ok         bool
 	}{
+		{"CAGE_PROJECT_CODE_INSTALL_FAILED", "安装失败", false},
 		{"No authorization code received", "授权回调", false},
 		{"Invalid state parameter", "授权回调", false},
 		{"Token exchange failed: invalid_grant", "换取凭据", false},

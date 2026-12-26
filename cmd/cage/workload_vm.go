@@ -13,6 +13,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/internal/limaembed"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
 
@@ -93,7 +94,10 @@ func runVMCommand(path, state string, args, startArgs []string, cfg cage.Config,
 		if err = os.MkdirAll(state, 0700); err != nil {
 			return fail(err)
 		}
-		if err = os.WriteFile(filepath.Join(state, "setup.sh"), []byte(cfg.SetupScript()), 0600); err != nil {
+		preinstall := "node,python,firefox,gh,claude,code-server"
+		if storagepath.Managed(filepath.Dir(path)) {
+			preinstall = cli.ProjectPackages
+		} else if err = os.WriteFile(filepath.Join(state, "setup.sh"), []byte(cfg.SetupScript()), 0600); err != nil {
 			return fail(err)
 		}
 		memory, cpus, resourceErr := cage.ConfiguredResourceLimits(path)
@@ -104,7 +108,7 @@ func runVMCommand(path, state string, args, startArgs []string, cfg cage.Config,
 		if diskErr != nil {
 			return fail(diskErr)
 		}
-		args = append([]string{"setup", "--memory", fmt.Sprint(memory), "--cpus", fmt.Sprint(cpus), "--disk", fmt.Sprint(disk), "--preinstall=node,python,firefox,gh,claude,code-server"}, requireWorkbenchTools(args[1:])...)
+		args = append([]string{"setup", "--memory", fmt.Sprint(memory), "--cpus", fmt.Sprint(cpus), "--disk", fmt.Sprint(disk), "--preinstall=" + preinstall}, requireWorkbenchTools(args[1:])...)
 	}
 	if args[0] == "up" {
 		return startEnvironment(startArgs, cli.Stdio(), cli.Main, func() error {
@@ -146,7 +150,11 @@ func updateEnvironmentTools(path string, launch func([]string, cli.IO, string) i
 	if result := launch(probe, cli.Stdio(), directory); result != 0 {
 		return result
 	}
-	if err := workbench.RunMaintenanceScript(context.Background(), path, cage.ToolsUpdateScriptFor(os.Getenv(cage.InstallTLS12Env) == "1"), os.Stdout, os.Stderr); err != nil {
+	update := cage.ToolsUpdateScriptFor
+	if storagepath.Managed(filepath.Dir(path)) {
+		update = cage.ProjectToolsUpdateScript
+	}
+	if err := workbench.RunMaintenanceScript(context.Background(), path, update(os.Getenv(cage.InstallTLS12Env) == "1"), os.Stdout, os.Stderr); err != nil {
 		return fail(err)
 	}
 	return 0
