@@ -38,7 +38,7 @@ func TestImageInput(t *testing.T) {
 	}
 	mounts := []Mount{}
 	name := "image-input-test"
-	if err := l.Create(ctx, name, "template:debian-13", Settings{CPUs: 2, MemoryGiB: 2, DiskGiB: 10, Mounts: &mounts, NoContainerd: true}, io.Discard); err != nil {
+	if err := l.Create(ctx, name, "template:debian-13", Settings{CPUs: 2, MemoryMiB: 2048, DiskGiB: 10, Mounts: &mounts, NoContainerd: true}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = l.Delete(context.Background(), name) })

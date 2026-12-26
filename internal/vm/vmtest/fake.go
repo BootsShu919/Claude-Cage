@@ -137,8 +137,8 @@ func apply(v *vm.Instance, s vm.Settings) {
 	if s.CPUs > 0 {
 		v.CPUs = s.CPUs
 	}
-	if s.MemoryGiB > 0 {
-		v.Memory = int64(s.MemoryGiB) << 30
+	if s.MemoryMiB > 0 {
+		v.Memory = int64(s.MemoryMiB) << 20
 	}
 	if s.DiskGiB > 0 {
 		v.Disk = int64(s.DiskGiB) << 30

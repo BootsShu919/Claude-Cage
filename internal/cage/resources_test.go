@@ -51,16 +51,16 @@ func TestManualHeadroomDoesNotChangeAutomaticSizing(t *testing.T) {
 	} {
 		host.MemGiB = func() int { return tc.ram }
 		host.CPUs = func() int { return tc.cores }
-		manual := ResourceAllocation{MemoryGiB: tc.manualRAM, CPUs: tc.manualCPU}
-		if m, c, err := manual.StartLimits(io.Discard); err != nil || m != tc.manualRAM || c != vmCPULimit(runtime.GOOS, tc.manualCPU) {
-			t.Errorf("%+v manual start: %d GiB / %d CPUs, %v", tc, m, c, err)
+		manual := ResourceAllocation{MemoryGiB: float64(tc.manualRAM), CPUs: tc.manualCPU}
+		if m, c, err := manual.StartLimits(io.Discard); err != nil || m != tc.manualRAM*1024 || c != vmCPULimit(runtime.GOOS, tc.manualCPU) {
+			t.Errorf("%+v manual start: %d MiB / %d CPUs, %v", tc, m, c, err)
 		}
 		manual.MemoryGiB++
 		if _, _, err := manual.StartLimits(io.Discard); err == nil {
 			t.Errorf("%+v accepted memory over the limit", tc)
 		}
-		if m, c, err := (ResourceAllocation{Automatic: true}).StartLimits(io.Discard); err != nil || m != tc.autoRAM || c != vmCPULimit(runtime.GOOS, tc.autoCPU) {
-			t.Errorf("%+v automatic start: %d GiB / %d CPUs, %v", tc, m, c, err)
+		if m, c, err := (ResourceAllocation{Automatic: true}).StartLimits(io.Discard); err != nil || m != tc.autoRAM*1024 || c != vmCPULimit(runtime.GOOS, tc.autoCPU) {
+			t.Errorf("%+v automatic start: %d MiB / %d CPUs, %v", tc, m, c, err)
 		}
 	}
 }
@@ -75,13 +75,13 @@ func TestManualLimitsRespectExplicitHostShare(t *testing.T) {
 		ram, cores int
 	}{{"1", 36, 14}, {"2", 18, 7}, {"3", 12, 4}, {"invalid", 18, 7}} {
 		t.Setenv("AGENT_VM_HOST_SHARE", tc.share)
-		a := ResourceAllocation{MemoryGiB: tc.ram, CPUs: 14}
-		if m, c, err := a.Limits(HostMemory{}); err != nil || m != tc.ram || c != tc.cores {
-			t.Fatalf("share %q: %d GiB / %d CPUs, %v", tc.share, m, c, err)
+		a := ResourceAllocation{MemoryGiB: float64(tc.ram), CPUs: 14}
+		if m, c, err := a.Limits(HostMemory{}); err != nil || m != tc.ram*1024 || c != tc.cores {
+			t.Fatalf("share %q: %d MiB / %d CPUs, %v", tc.share, m, c, err)
 		}
 		a.MemoryGiB++
 		if _, _, err := a.Limits(HostMemory{}); err == nil {
-			t.Fatalf("share %q: allowed %d GiB", tc.share, a.MemoryGiB)
+			t.Fatalf("share %q: allowed %g GiB", tc.share, a.MemoryGiB)
 		}
 	}
 }
@@ -285,14 +285,14 @@ func TestAutomaticAllocationIsCappedButManualKeepsHostShare(t *testing.T) {
 	for _, tc := range []struct{ host, automatic, share int }{{64, 8, 32}, {24, 8, 12}, {16, 8, 8}, {8, 4, 4}, {4, 2, 2}} {
 		host.MemGiB = func() int { return tc.host }
 		memory, _, err := ResourceAllocation{Automatic: true}.Limits(HostMemory{})
-		if err != nil || memory != tc.automatic {
+		if err != nil || memory != tc.automatic*1024 {
 			t.Fatalf("automatic on %d GiB host: %d %v", tc.host, memory, err)
 		}
 		if share, _ := ResourceLimits(); share != tc.share {
 			t.Fatalf("share on %d GiB host: %d", tc.host, share)
 		}
-		memory, _, err = ResourceAllocation{MemoryGiB: tc.share, CPUs: 2}.Limits(HostMemory{})
-		if err != nil || memory != tc.share {
+		memory, _, err = ResourceAllocation{MemoryGiB: float64(tc.share), CPUs: 2}.Limits(HostMemory{})
+		if err != nil || memory != tc.share*1024 {
 			t.Fatalf("manual allocation up to the host share rejected: %d %v", memory, err)
 		}
 	}
@@ -314,6 +314,20 @@ func setHostMemory(t *testing.T) *fakeHostMemory {
 	return f
 }
 
+func TestHalfGiBManualHeadroom(t *testing.T) {
+	sample := setHostMemory(t)
+	sample.physical = 8 << 30
+	sample.commitKnown = true
+	for _, delta := range []uint64{0, 1} {
+		sample.commit = (2560 << 20) + HostMemoryReserveBytes - delta
+		var warning strings.Builder
+		m, _, err := (ResourceAllocation{MemoryGiB: 2.5, CPUs: 1}).StartLimits(&warning)
+		if err != nil || m != 2560 || (warning.Len() > 0) != (delta > 0) {
+			t.Fatalf("delta=%d: %d MiB, %v, %q", delta, m, err, warning.String())
+		}
+	}
+}
+
 func TestWindowsStartMemoryAt16VCPUs(t *testing.T) {
 	oldMem, oldCPU := host.MemGiB, host.CPUs
 	t.Cleanup(func() { host.MemGiB, host.CPUs = oldMem, oldCPU })
@@ -329,16 +343,16 @@ func TestWindowsStartMemoryAt16VCPUs(t *testing.T) {
 		{10 << 30, 7}, {6042 << 20, 4}, {3 << 30, 2}, {0, 7},
 	} {
 		sample.physical = tc.available
-		if mem, cpu, err := auto.StartLimits(io.Discard); err != nil || mem != tc.want || cpu != 16 {
-			t.Fatalf("available %d: got %d GiB / %d vCPU, %v", tc.available, mem, cpu, err)
+		if mem, cpu, err := auto.StartLimits(io.Discard); err != nil || mem != tc.want*1024 || cpu != 16 {
+			t.Fatalf("available %d: got %d MiB / %d vCPU, %v", tc.available, mem, cpu, err)
 		}
 	}
 	sample.physical = 3<<30 - 1
 	if _, _, err := auto.StartLimits(io.Discard); err == nil || !strings.HasPrefix(err.Error(), WindowsStartupMemoryLow) {
 		t.Fatalf("minimum allocation would consume the reserve, got %v", err)
 	}
-	if mem, cpu, err := (ResourceAllocation{MemoryGiB: 7, CPUs: 16}).StartLimits(io.Discard); err != nil || mem != 7 || cpu != 16 {
-		t.Fatalf("manual allocation changed: %d GiB / %d vCPU, %v", mem, cpu, err)
+	if mem, cpu, err := (ResourceAllocation{MemoryGiB: 7, CPUs: 16}).StartLimits(io.Discard); err != nil || mem != 7*1024 || cpu != 16 {
+		t.Fatalf("manual allocation changed: %d MiB / %d vCPU, %v", mem, cpu, err)
 	}
 }
 
@@ -403,8 +417,8 @@ func TestWindowsStartMemoryFollowsCommitHeadroom(t *testing.T) {
 		{"nothing readable keeps the old ceiling", 0, 0, false, 8},
 	} {
 		sample.physical, sample.commit, sample.commitKnown = tc.physical, tc.commit, tc.known
-		if mem, _, err := auto.StartLimits(io.Discard); err != nil || mem != tc.want {
-			t.Errorf("%s: got %d GiB, %v; want %d GiB", tc.name, mem, err, tc.want)
+		if mem, _, err := auto.StartLimits(io.Discard); err != nil || mem != tc.want*1024 {
+			t.Errorf("%s: got %d MiB, %v; want %d GiB", tc.name, mem, err, tc.want)
 		}
 	}
 
@@ -443,8 +457,8 @@ func TestWindowsStartMemoryFollowsCommitHeadroom(t *testing.T) {
 		sample.physical, sample.commit, sample.commitKnown = tc.physical, tc.commit, tc.known
 		var warn strings.Builder
 		mem, cpus, err := manual.StartLimits(&warn)
-		if err != nil || mem != 8 || cpus != 4 {
-			t.Errorf("%s: manual allocation changed to %d GiB / %d vCPU, %v", tc.name, mem, cpus, err)
+		if err != nil || mem != 8*1024 || cpus != 4 {
+			t.Errorf("%s: manual allocation changed to %d MiB / %d vCPU, %v", tc.name, mem, cpus, err)
 		}
 		if got := strings.Contains(warn.String(), "Note:"); got != tc.note {
 			t.Errorf("%s: note %v, want %v: %q", tc.name, got, tc.note, warn.String())

@@ -26,7 +26,7 @@ func TestResourceAllocationSaveAndStartup(t *testing.T) {
 	check := func(memory, cpus int) {
 		t.Helper()
 		m, c, err := cage.ConfiguredResourceLimits(s.configPath)
-		if err != nil || m != memory || c != cpus {
+		if err != nil || m != memory*1024 || c != cpus {
 			t.Fatalf("startup limits = %d/%d, %v", m, c, err)
 		}
 	}
@@ -35,7 +35,9 @@ func TestResourceAllocationSaveAndStartup(t *testing.T) {
 		`{"allocation":{"automatic":false,"memory_gib":0,"cpus":2}}`,
 		`{"allocation":{"automatic":false,"memory_gib":13,"cpus":2}}`,
 		`{"allocation":{"automatic":false,"memory_gib":4,"cpus":6}}`,
-		`{"allocation":{"automatic":false,"memory_gib":4.5,"cpus":2}}`,
+		`{"allocation":{"automatic":false,"memory_gib":4.25,"cpus":2}}`,
+		`{"allocation":{"automatic":false,"memory_gib":1.5,"cpus":2}}`,
+		`{"allocation":{"automatic":false,"memory_gib":12.5,"cpus":2}}`,
 	} {
 		if w := request(s, "POST", "/api/environment/resources", s.origin, body, true); w.Code == 200 {
 			t.Fatalf("accepted invalid allocation: %s", body)
@@ -43,6 +45,15 @@ func TestResourceAllocationSaveAndStartup(t *testing.T) {
 		check(8, 5)
 	}
 	before, _ := os.ReadFile(s.configPath)
+	if w := request(s, "POST", "/api/environment/resources", s.origin, `{"allocation":{"automatic":false,"memory_gib":2.5,"cpus":2}}`, true); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if m, c, err := cage.ConfiguredResourceLimits(s.configPath); err != nil || m != 2560 || c != 2 {
+		t.Fatalf("half-GiB limits: %d/%d %v", m, c, err)
+	}
+	if w := request(s, "GET", "/api/environment/resources", "", "", true); w.Code != 200 || !strings.Contains(w.Body.String(), `"memory_gib":2.5`) {
+		t.Fatal(w.Body.String())
+	}
 	if w := request(s, "POST", "/api/environment/resources", s.origin, `{"allocation":{"automatic":false,"memory_gib":4,"cpus":2}}`, true); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -114,12 +125,12 @@ func TestResourceManualRangeSaveAndReset(t *testing.T) {
 			DefaultRAM int64 `json:"recommended_memory_bytes"`
 			DefaultCPU int   `json:"recommended_cpus"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || data.MemoryGiB != memory || data.CPUs != cpus || data.Automatic != automatic ||
+		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || data.MemoryGiB != float64(memory) || data.CPUs != cpus || data.Automatic != automatic ||
 			data.MaxRAM != 27 || data.MaxCPU != 10 || data.HalfRAM != 18 || data.HalfCPU != 7 || data.DefaultRAM != 8<<30 || data.DefaultCPU != 7 {
 			t.Fatalf("resource form: %s (%v)", w.Body, err)
 		}
 		m, c, err := cage.ConfiguredResourceLimits(s.configPath)
-		if err != nil || m != memory || c != cpus {
+		if err != nil || m != memory*1024 || c != cpus {
 			t.Fatalf("reloaded limits: %d/%d %v", m, c, err)
 		}
 	}

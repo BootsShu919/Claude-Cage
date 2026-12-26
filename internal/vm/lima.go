@@ -301,8 +301,8 @@ func exprs(s Settings) ([]string, error) {
 	if s.CPUs > 0 {
 		e = append(e, fmt.Sprintf(".cpus = %d", s.CPUs))
 	}
-	if s.MemoryGiB > 0 {
-		e = append(e, fmt.Sprintf(".memory = %q", strconv.Itoa(s.MemoryGiB)+"GiB"))
+	if s.MemoryMiB > 0 {
+		e = append(e, fmt.Sprintf(".memory = %q", strconv.Itoa(s.MemoryMiB)+"MiB"))
 	}
 	if s.DiskGiB > 0 {
 		e = append(e, fmt.Sprintf(".disk = %q", strconv.Itoa(s.DiskGiB)+"GiB"))
@@ -936,7 +936,7 @@ func (l *Lima) Start(ctx context.Context, name string, log io.Writer) error {
 		if loadErr != nil {
 			return loadErr
 		}
-		settings.MemoryGiB, settings.CPUs, err = allocation.StartLimits(log)
+		settings.MemoryMiB, settings.CPUs, err = allocation.StartLimits(log)
 		if err != nil {
 			return err
 		}

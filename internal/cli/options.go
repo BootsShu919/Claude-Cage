@@ -9,14 +9,14 @@ import (
 
 // VMOpts are agent-vm's own options, for the commands that start a VM.
 type VMOpts struct {
-	Disk, Memory, CPUs int // 0: not given
-	SSHPort            int // -1: not given; 0 gives the port back to Lima
-	Reset              bool
-	ReadOnly           bool
-	Scratch            bool
-	Repair             bool // --repair: restart a running VM to remount a lost share
-	UnsafeNoPrompts    bool
-	RM                 bool // --rm: delete the VM after the command
+	Disk, MemoryMiB, CPUs int // 0: not given
+	SSHPort               int // -1: not given; 0 gives the port back to Lima
+	Reset                 bool
+	ReadOnly              bool
+	Scratch               bool
+	Repair                bool // --repair: restart a running VM to remount a lost share
+	UnsafeNoPrompts       bool
+	RM                    bool // --rm: delete the VM after the command
 }
 
 func newVMOpts() VMOpts {
@@ -79,6 +79,10 @@ func (o *VMOpts) take(args []string) (int, error) {
 		o.SSHPort = p
 		return n, nil
 	}
+	half := false
+	if opt == "--memory" {
+		val, half = strings.CutSuffix(val, ".5")
+	}
 	v, err := strconv.Atoi(val)
 	if !positiveRe.MatchString(val) || err != nil {
 		return 0, fmt.Errorf("%s must be a positive integer (got: '%s')", opt, val)
@@ -87,7 +91,13 @@ func (o *VMOpts) take(args []string) (int, error) {
 	case "--disk":
 		o.Disk = v
 	case "--memory":
-		o.Memory = v
+		if v > (1<<31-1)/1024 {
+			return 0, fmt.Errorf("--memory is too large")
+		}
+		o.MemoryMiB = v * 1024
+		if half {
+			o.MemoryMiB += 512
+		}
 	default:
 		o.CPUs = v
 	}

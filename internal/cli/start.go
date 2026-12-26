@@ -108,7 +108,7 @@ func (s *start) applyResources() error {
 	if err != nil {
 		return err
 	}
-	set := vm.Settings{CPUs: s.opts.CPUs, MemoryGiB: s.opts.Memory}
+	set := vm.Settings{CPUs: s.opts.CPUs, MemoryMiB: s.opts.MemoryMiB}
 	if s.opts.SSHPort >= 0 {
 		p := s.opts.SSHPort
 		set.SSHLocalPort = &p
@@ -135,7 +135,7 @@ func (s *start) resourcesDiffer(inst *vm.Instance) bool {
 		return true
 	case o.CPUs > 0 && o.CPUs != inst.CPUs:
 		return true
-	case o.Memory > 0 && int64(o.Memory)<<30 != inst.Memory:
+	case o.MemoryMiB > 0 && int64(o.MemoryMiB)<<20 != inst.Memory:
 		return true
 	case o.Disk > 0 && int64(o.Disk)<<30 > inst.Disk:
 		return true
@@ -300,7 +300,7 @@ func (s *start) ensureRunningLocked() error {
 	}
 	wantWritable := !o.ReadOnly
 	o.CPUs = host.Cap("cpus", o.CPUs, s.io.Stderr)
-	o.Memory = host.Cap("memory", o.Memory, s.io.Stderr)
+	o.MemoryMiB = capMemoryMiB(o.MemoryMiB, s.io.Stderr)
 	host.WarnDiskSpace(LimaHome(s.state), o.Disk, s.io.Stderr)
 	b, err := s.backend()
 	if err != nil {
@@ -453,7 +453,7 @@ func (s *start) ensureRunningLocked() error {
 				s.warnf("Warning: could not record the base VM '%s' was cloned from: %v. Every start will say that the base has been updated.", s.name, err)
 			}
 		}
-	} else if ((o.Disk > 0 || o.Memory > 0 || o.CPUs > 0) && s.resourcesDiffer(inst)) || (o.SSHPort >= 0 && o.SSHPort != inst.SSHPortConfig) {
+	} else if ((o.Disk > 0 || o.MemoryMiB > 0 || o.CPUs > 0) && s.resourcesDiffer(inst)) || (o.SSHPort >= 0 && o.SSHPort != inst.SSHPortConfig) {
 		// Only when the request differs: a caller passing its defaults every
 		// time would otherwise be asked every time. Declined, the VM keeps
 		// its settings and everything below still applies.

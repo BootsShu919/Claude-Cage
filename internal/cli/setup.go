@@ -45,7 +45,7 @@ automatically and the default set is installed.
 
 Options:
   --disk GB           VM disk size (default: 10)
-  --memory GB         VM memory (default: 3, 4 with code-server in the wizard)
+  --memory GB         VM memory in 0.5 GiB steps (default: 3, 4 with code-server in the wizard)
   --cpus N            Number of CPUs (default: 1)
   --preinstall=LIST   Comma-separated list of tools to preinstall in the base
                       VM image (skips the wizard). Anything not listed is
@@ -131,7 +131,7 @@ func (in install) exports() string {
 // setupCmd: `setup [options]`, the options given before it included. Of the
 // VM options, it takes the resources.
 func (e *app) setupCmd(ctx context.Context, args []string) int {
-	disk, memory, cpus := 10, 3, 1
+	disk, memory, cpus := 10, 3072, 1
 	memorySeen := false
 	in := install{}
 	in.set(defaultSoftware...)
@@ -147,8 +147,8 @@ func (e *app) setupCmd(ctx context.Context, args []string) int {
 			switch {
 			case o.Disk > 0:
 				disk = o.Disk
-			case o.Memory > 0:
-				memory, memorySeen = o.Memory, true
+			case o.MemoryMiB > 0:
+				memory, memorySeen = o.MemoryMiB, true
 			case o.CPUs > 0:
 				cpus = o.CPUs
 			default:
@@ -327,13 +327,21 @@ func (e *app) wizard(in install, disk, memory, cpus int, memorySeen bool) (int, 
 	}
 	// The editor needs more memory than the agents alone. --memory wins.
 	if in["code-server"] && !memorySeen {
-		memory = 4
+		memory = 4096
 	}
 	fmt.Fprint(w, "\nDefault resources\n─────────────────\n(per-VM override with --disk / --memory / --cpus on any agent-vm command)\n\n")
-	fmt.Fprintf(w, "  Disk     %d GB\n  Memory   %d GB\n  CPUs     %d\n\n", disk, memory, cpus)
+	fmt.Fprintf(w, "  Disk     %d GB\n  Memory   %g GB\n  CPUs     %d\n\n", disk, float64(memory)/1024, cpus)
 	if !yn("Use these defaults", true) {
 		disk = u.AskInt("Disk size in GB", disk, 0)
-		memory = u.AskInt("Memory in GB", memory, 0)
+		for {
+			value := u.Ask("Memory in GiB (0.5 steps)", fmt.Sprint(float64(memory)/1024))
+			var opts VMOpts
+			if _, err := opts.take([]string{"--memory", value}); err == nil {
+				memory = opts.MemoryMiB
+				break
+			}
+			fmt.Fprintln(e.io.Stderr, "  (use a positive whole or half GiB, e.g. 2.5)")
+		}
 		cpus = u.AskInt("Number of CPUs", cpus, 0)
 	}
 	fmt.Fprintln(w)
@@ -380,6 +388,11 @@ const building = vmname.Building
 
 // Explicit allowlist. Neither the CLI nor editor extension belongs on a common disk.
 const ProjectPackages = "node,python,firefox,gh,code-server"
+
+func capMemoryMiB(mib int, warn io.Writer) int {
+	// Host shares are whole GiB. Round only the request used to find the cap.
+	return min(mib, host.Cap("memory", (mib+1023)/1024, warn)*1024)
+}
 
 // buildBase makes the base template: built as `building` (created, booted,
 // provisioned by the setup script and the user's, stopped), then swapped in
@@ -466,10 +479,10 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 		// Cage passes its configured allocation to setup. Applying the
 		// automatic share again would shrink a valid manual selection.
 		maxMemory, maxCPUs := cage.ManualResourceLimits()
-		memory, cpus = min(memory, maxMemory), min(cpus, maxCPUs)
+		memory, cpus = min(memory, maxMemory*1024), min(cpus, maxCPUs)
 	} else {
 		cpus = host.Cap("cpus", cpus, e.io.Stderr)
-		memory = host.Cap("memory", memory, e.io.Stderr)
+		memory = capMemoryMiB(memory, e.io.Stderr)
 	}
 	host.WarnDiskSpace(LimaHome(e.state), disk, e.io.Stderr)
 
@@ -526,7 +539,7 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 			return err
 		}
 		if !resume {
-			if err = b.Create(ctx, building, template, vm.Settings{CPUs: cpus, MemoryGiB: memory, DiskGiB: disk, Mounts: &none, NoContainerd: true}, w); err != nil {
+			if err = b.Create(ctx, building, template, vm.Settings{CPUs: cpus, MemoryMiB: memory, DiskGiB: disk, Mounts: &none, NoContainerd: true}, w); err != nil {
 				return err
 			}
 		}

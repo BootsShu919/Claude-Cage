@@ -299,9 +299,9 @@ func TestResourcesDiffer(t *testing.T) {
 		want bool
 	}{
 		{VMOpts{}, false},
-		{VMOpts{CPUs: 2, Memory: 4, Disk: 20}, false},
+		{VMOpts{CPUs: 2, MemoryMiB: 4096, Disk: 20}, false},
 		{VMOpts{CPUs: 3}, true},
-		{VMOpts{Memory: 5}, true},
+		{VMOpts{MemoryMiB: 5120}, true},
 		{VMOpts{Disk: 10}, false},
 		{VMOpts{Disk: 30}, true},
 	} {
@@ -314,7 +314,7 @@ func TestResourcesDiffer(t *testing.T) {
 		t.Error("an unknown VM is no change")
 	}
 	// Half a GiB more than asked: a change.
-	if !(&start{opts: VMOpts{Memory: 4}}).resourcesDiffer(&vm.Instance{Memory: 4<<30 + 1<<29}) {
+	if !(&start{opts: VMOpts{MemoryMiB: 4096}}).resourcesDiffer(&vm.Instance{Memory: 4<<30 + 1<<29}) {
 		t.Error("compared in whole GiB")
 	}
 }

@@ -100,7 +100,7 @@ func runVMCommand(path, state string, args, startArgs []string, cfg cage.Config,
 		} else if err = os.WriteFile(filepath.Join(state, "setup.sh"), []byte(cfg.SetupScript()), 0600); err != nil {
 			return fail(err)
 		}
-		memory, cpus, resourceErr := cage.ConfiguredResourceLimits(path)
+		memoryMiB, cpus, resourceErr := cage.ConfiguredResourceLimits(path)
 		if resourceErr != nil {
 			return fail(resourceErr)
 		}
@@ -108,7 +108,7 @@ func runVMCommand(path, state string, args, startArgs []string, cfg cage.Config,
 		if diskErr != nil {
 			return fail(diskErr)
 		}
-		args = append([]string{"setup", "--memory", fmt.Sprint(memory), "--cpus", fmt.Sprint(cpus), "--disk", fmt.Sprint(disk), "--preinstall=" + preinstall}, requireWorkbenchTools(args[1:])...)
+		args = append([]string{"setup", "--memory", fmt.Sprint(float64(memoryMiB) / 1024), "--cpus", fmt.Sprint(cpus), "--disk", fmt.Sprint(disk), "--preinstall=" + preinstall}, requireWorkbenchTools(args[1:])...)
 	}
 	if args[0] == "up" {
 		return startEnvironment(startArgs, cli.Stdio(), cli.Main, func() error {

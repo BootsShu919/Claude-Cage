@@ -203,20 +203,20 @@ func (e *app) doctorCmd(ctx context.Context, args []string) int {
 
 	d.section("All VMs")
 	if vms, err := e.lookVMs(ctx); err == nil {
-		n, c, m := 0, 0, 0
+		n, c, m := 0, 0, 0.0
 		for _, v := range vms {
 			if v.Status == vm.Running {
-				n, c, m = n+1, c+v.CPUs, m+int(v.Memory>>30)
+				n, c, m = n+1, c+v.CPUs, m+float64(v.Memory)/(1<<30)
 			}
 		}
 		switch {
 		case n == 0:
 			d.line("info", "none running")
-		case mem > 0 && m > mem:
-			d.line("warn", fmt.Sprintf("%d running, %d CPUs and %d GiB in total: more memory than the host has", n, c, m),
+		case mem > 0 && m > float64(mem):
+			d.line("warn", fmt.Sprintf("%d running, %d CPUs and %g GiB in total: more memory than the host has", n, c, m),
 				"'agent-vm list' lists them; 'agent-vm stop <name>' frees one.")
 		default:
-			d.line("info", fmt.Sprintf("%d running, %d CPUs and %d GiB in total", n, c, m))
+			d.line("info", fmt.Sprintf("%d running, %d CPUs and %g GiB in total", n, c, m))
 		}
 	}
 	dead, unknown := e.scratchLeftovers()

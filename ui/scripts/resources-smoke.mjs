@@ -44,21 +44,26 @@ try {
     assert.equal(saves.length, 0);
 
   }
-  await page.getByLabel("内存上限（GiB）", { exact: true }).fill("4");
+  const ram = page.getByLabel("内存上限（GiB）", { exact: true });
+  await ram.fill("4.25");
+  await page.getByRole("button", { name: "保存资源配置", exact: true }).click();
+  assert.equal(saves.length, 0);
+  await ram.fill("4");
+  await ram.press("ArrowUp");
   await page.getByLabel("CPU 逻辑核心数", { exact: true }).fill("2");
   assert.equal(await page.getByText("没有未保存的修改", { exact: true }).count(), 0);
   await page.getByRole("button", { name: "返回工作台", exact: true }).click();
   const discard = page.getByRole("dialog", { name: "放弃尚未保存的修改？", exact: true });
   await discard.waitFor();
   await discard.getByRole("button", { name: "取消", exact: true }).click();
-  assert.equal(await page.getByLabel("内存上限（GiB）", { exact: true }).inputValue(), "4");
+  assert.equal(await page.getByLabel("内存上限（GiB）", { exact: true }).inputValue(), "4.5");
   await resources.screenshot({ path: capture + "/resources.png" });
   await page.getByRole("button", { name: "保存资源配置", exact: true }).click();
   await page.getByText("已保存，下次启动环境时生效。", { exact: true }).waitFor();
-  assert.deepEqual(allocation, { automatic: false, memory_gib: 4, cpus: 2, disk_gib: 24 });
+  assert.deepEqual(allocation, { automatic: false, memory_gib: 4.5, cpus: 2, disk_gib: 24 });
   await page.reload();
   await open();
-  assert.equal(await page.getByLabel("内存上限（GiB）", { exact: true }).inputValue(), "4");
+  assert.equal(await page.getByLabel("内存上限（GiB）", { exact: true }).inputValue(), "4.5");
   assert.equal(await page.getByLabel("CPU 逻辑核心数", { exact: true }).inputValue(), "2");
   const memory = page.getByLabel("内存上限（GiB）", { exact: true });
   const cpus = page.getByLabel("CPU 逻辑核心数", { exact: true });

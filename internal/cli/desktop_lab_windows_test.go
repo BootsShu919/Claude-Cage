@@ -106,7 +106,7 @@ func TestDesktopPair(t *testing.T) {
 		l, err := vm.NewLima(LimaHome(st), string(st))
 		must(err)
 		none := []vm.Mount{}
-		must(l.Create(t.Context(), building, "template:debian-13", vm.Settings{CPUs: 2, MemoryGiB: 2, DiskGiB: 16, Mounts: &none, NoContainerd: true}, os.Stdout))
+		must(l.Create(t.Context(), building, "template:debian-13", vm.Settings{CPUs: 2, MemoryMiB: 2048, DiskGiB: 16, Mounts: &none, NoContainerd: true}, os.Stdout))
 		inst, err := l.Get(t.Context(), building)
 		must(err)
 		seeded, err := templatestore.PrepareWithBuilder(t.Context(), profile, inst.Dir, r, false, b)

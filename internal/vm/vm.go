@@ -109,7 +109,7 @@ const ReverseSSHFS = "reverse-sshfs"
 // Settings change a VM. A zero field is left as it is.
 type Settings struct {
 	CPUs         int
-	MemoryGiB    int
+	MemoryMiB    int
 	DiskGiB      int
 	SSHLocalPort *int // 0 gives the port back to the backend
 	Mounts       *[]Mount

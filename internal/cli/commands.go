@@ -110,7 +110,7 @@ func (e *app) inVM(ctx context.Context, opts VMOpts, tty bool, fn session) int {
 // cloned from was built: its agents and packages are that old.
 func (s *start) printResources(w io.Writer) {
 	if inst, err := s.get(s.name); err == nil && inst != nil {
-		fmt.Fprintf(w, "  Resources: CPUs: %d, Memory: %d GiB, Disk: %d GiB\n", inst.CPUs, inst.Memory>>30, inst.Disk>>30)
+		fmt.Fprintf(w, "  Resources: CPUs: %d, Memory: %g GiB, Disk: %d GiB\n", inst.CPUs, float64(inst.Memory)/(1<<30), inst.Disk>>30)
 	}
 	if built, err := strconv.ParseInt(s.state.ReadMarker(state.VersionOf, s.name), 10, 64); err == nil && built >= 0 {
 		fmt.Fprintf(w, "  Base VM: built %s\n", time.Unix(built, 0).Format("2006-01-02"))

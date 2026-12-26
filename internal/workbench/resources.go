@@ -73,7 +73,8 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 	if !running {
 		sample = cage.SampleHostMemory()
 	}
-	memory, cpus, err := a.Limits(sample)
+	memoryMiB, cpus, err := a.Limits(sample)
+	memory := float64(memoryMiB) / 1024
 	allocationError := ""
 	if err != nil {
 		allocationError = err.Error()
@@ -96,8 +97,9 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		if a.Automatic && status.AutomaticAtStart {
 			// Compare against the budget chosen at startup. This VM already
 			// occupies that memory, so another host sample cannot size it.
-			memory = min(memory, int(status.Maximum>>30))
-			recommendedMemory = memory
+			recommendedMemory = min(recommendedMemory, int(status.Maximum>>30))
+			memory = float64(recommendedMemory)
+			memoryMiB = recommendedMemory * 1024
 		}
 	}
 	var guestDiskUsed uint64
@@ -141,7 +143,7 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		"configured_disk_bytes":     configuredDiskBytes,
 		"host_disk_allocated_bytes": hostDiskAllocated,
 		"disk_change_pending":       diskChanged,
-		"restart_required":          running && (maximum != int64(memory)<<30 || configuredCPUs != cpus || diskChanged || observation == nil),
+		"restart_required":          running && (maximum != int64(memoryMiB)<<20 || configuredCPUs != cpus || diskChanged || observation == nil),
 		"observation":               observation,
 	})
 }

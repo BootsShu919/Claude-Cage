@@ -214,6 +214,13 @@ func TestSetupWizard(t *testing.T) {
 	}
 }
 
+func TestSetupHalfGiB(t *testing.T) {
+	te, code, _ := setupRun(t, "--preinstall=none", "--memory=2.5")
+	if code != 0 || te.fake.VMs[vmname.Template].Memory != 2560<<20 {
+		t.Fatalf("half-GiB setup: %d %s", code, te.out())
+	}
+}
+
 // code-server makes the default memory 4, but --memory wins. No terminal:
 // no wizard, the default set.
 func TestSetupWizardMemory(t *testing.T) {

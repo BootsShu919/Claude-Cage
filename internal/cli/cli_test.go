@@ -166,7 +166,7 @@ func TestSplit(t *testing.T) {
 		{[]string{"docker", "run", "--rm", "x"}, []string{"docker", "run", "--rm", "x"}, false, newVMOpts()},
 		{[]string{"--rm", "--tty", "htop"}, []string{"htop"}, true, VMOpts{RM: true, SSHPort: -1}},
 		{[]string{"--disk=5", "--", "--rm"}, []string{"--rm"}, false, VMOpts{Disk: 5, SSHPort: -1}},
-		{[]string{"--ssh-port", "0", "--ram", "4", "x"}, []string{"x"}, false, VMOpts{Memory: 4, SSHPort: 0}},
+		{[]string{"--ssh-port", "0", "--ram", "4", "x"}, []string{"x"}, false, VMOpts{MemoryMiB: 4096, SSHPort: 0}},
 		{[]string{"--readonly", "--scratch", "--reset", "--unsafe-disable-security-prompts"}, []string{}, false,
 			VMOpts{ReadOnly: true, Scratch: true, Reset: true, UnsafeNoPrompts: true, SSHPort: -1}},
 		{[]string{"--repair", "ls"}, []string{"ls"}, false, VMOpts{Repair: true, SSHPort: -1}},

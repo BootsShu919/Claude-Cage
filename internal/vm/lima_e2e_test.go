@@ -47,7 +47,7 @@ func TestLimaBoot(t *testing.T) {
 	if template == "" {
 		template = "template:debian-13"
 	}
-	if err := l.Create(ctx, name, template, Settings{CPUs: 1, MemoryGiB: 2, DiskGiB: 10, Mounts: &mounts, MountType: &rev, NoContainerd: true}, io.Discard); err != nil {
+	if err := l.Create(ctx, name, template, Settings{CPUs: 1, MemoryMiB: 2048, DiskGiB: 10, Mounts: &mounts, MountType: &rev, NoContainerd: true}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = l.Delete(context.Background(), name) })

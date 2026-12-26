@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 
@@ -14,10 +15,10 @@ import (
 // ResourceAllocation is separate from network configuration: changing a VM's
 // capacity does not change its network authorization fingerprint.
 type ResourceAllocation struct {
-	Automatic bool `json:"automatic"`
-	MemoryGiB int  `json:"memory_gib"`
-	CPUs      int  `json:"cpus"`
-	DiskGiB   int  `json:"disk_gib,omitempty"`
+	Automatic bool    `json:"automatic"`
+	MemoryGiB float64 `json:"memory_gib"`
+	CPUs      int     `json:"cpus"`
+	DiskGiB   int     `json:"disk_gib,omitempty"`
 }
 
 const (
@@ -148,7 +149,7 @@ const (
 	WindowsManualMemoryHint = "自动模式为 Windows 和虚拟机进程预留 1 GiB。请先关闭占用内存的应用。也可在“计算资源”中手动重新输入内存上限 2 GiB 并保存，但电脑可能会卡顿。"
 )
 
-// StartLimits sizes the VM about to start from a fresh sample. Only an
+// StartLimits returns memory in MiB and CPU count for the VM about to start. Only an
 // automatic allocation follows the sample, or is refused by it; a manual
 // one starts as set, and warn gets a note when the sample looks too small
 // for it, since QEMU may then fail to allocate guest memory.
@@ -161,24 +162,25 @@ func (a ResourceAllocation) StartLimits(warn io.Writer) (int, int, error) {
 		return a.Limits(m)
 	}
 	memory, cpus, err := a.Limits(HostMemory{})
-	if gib, ok := m.GuestGiB(); err == nil && ok && gib < memory && warn != nil {
-		fmt.Fprintf(warn, "Note: 内存上限 %d GiB 高于当前可分配的约 %d GiB（%s）；仍按设置启动，失败时请释放内存或调低上限。\n", memory, gib, m.Describe())
+	if b, ok := m.budget(); err == nil && ok && b < (uint64(memory)<<20)+HostMemoryReserveBytes && warn != nil {
+		fmt.Fprintf(warn, "Note: 内存上限 %g GiB 高于当前可分配的约 %s（%s）；仍按设置启动，失败时请释放内存或调低上限。\n", a.MemoryGiB, gibString(b-min(b, HostMemoryReserveBytes)), m.Describe())
 	}
 	return memory, cpus, err
 }
 
-func (a ResourceAllocation) Limits(m HostMemory) (memory, cpus int, err error) {
+// Limits keeps the JSON field in GiB for existing profiles, then uses integer MiB.
+func (a ResourceAllocation) Limits(m HostMemory) (memoryMiB, cpus int, err error) {
 	if a.Automatic {
-		memory, cpus = ResourceLimits()
-		return AutomaticMemoryGiB(memory, m), cpus, nil
+		memory, cpus := ResourceLimits()
+		return AutomaticMemoryGiB(memory, m) * 1024, cpus, nil
 	}
-	memory, cpus = ManualResourceLimits()
-	if a.MemoryGiB < MinGuestMemoryGiB || a.MemoryGiB > memory || a.CPUs < 1 {
-		return 0, 0, fmt.Errorf("内存上限须为 2–%d GiB，CPU 须为 1–%d 个逻辑核心", memory, cpus)
+	memory, cpus := ManualResourceLimits()
+	if a.MemoryGiB < MinGuestMemoryGiB || a.MemoryGiB > float64(memory) || math.Mod(a.MemoryGiB, 0.5) != 0 || a.CPUs < 1 {
+		return 0, 0, fmt.Errorf("内存上限须为 2–%d GiB（步进 0.5 GiB），CPU 须为 1–%d 个逻辑核心", memory, cpus)
 	}
 	// A value saved before this host's ceiling was lowered still starts the
 	// environment, at the ceiling.
-	return a.MemoryGiB, min(a.CPUs, cpus), nil
+	return int(a.MemoryGiB * 1024), min(a.CPUs, cpus), nil
 }
 
 func LoadResourceAllocation(configPath string) (ResourceAllocation, error) {
@@ -196,7 +198,7 @@ func LoadResourceAllocation(configPath string) (ResourceAllocation, error) {
 	return a, nil
 }
 
-func ConfiguredResourceLimits(configPath string) (int, int, error) {
+func ConfiguredResourceLimits(configPath string) (memoryMiB, cpus int, err error) {
 	a, err := LoadResourceAllocation(configPath)
 	if err != nil {
 		return 0, 0, err

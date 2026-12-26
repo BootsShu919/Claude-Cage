@@ -147,7 +147,7 @@ func TestLimaLifecycle(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLima(t)
 	none := []Mount{}
-	err := l.Create(ctx, "base", "template:debian-13", Settings{CPUs: 1, MemoryGiB: 2, DiskGiB: 10, Mounts: &none, NoContainerd: true}, io.Discard)
+	err := l.Create(ctx, "base", "template:debian-13", Settings{CPUs: 1, MemoryMiB: 2048, DiskGiB: 10, Mounts: &none, NoContainerd: true}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -828,7 +828,7 @@ func TestLimaEditConcurrent(t *testing.T) {
 			defer wg.Done()
 			s := Settings{CPUs: i}
 			if i == 1 {
-				s = Settings{MemoryGiB: 7}
+				s = Settings{MemoryMiB: 2560}
 			}
 			if err := l.Edit(ctx, "p-12345678", s); err != nil {
 				t.Error(err)
@@ -837,7 +837,7 @@ func TestLimaEditConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 	p, err := l.Get(ctx, "p-12345678")
-	if err != nil || p.Status == Broken || p.Memory != 7<<30 || p.CPUs < 2 {
+	if err != nil || p.Status == Broken || p.Memory != 2560<<20 || p.CPUs < 2 {
 		t.Fatalf("after: %v %+v", err, p)
 	}
 	ents, _ := os.ReadDir(p.Dir)
