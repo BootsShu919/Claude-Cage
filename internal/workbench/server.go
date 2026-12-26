@@ -63,6 +63,7 @@ type Server struct {
 	account                 *localAccount
 	identity                ControllerIdentity
 	guestManifest           *cage.GuestManifest
+	installMemorySample     func() cage.HostMemory
 	guestUpdateRequired     bool
 	guestUpdateError        string
 	storageRecoveryError    string
@@ -615,7 +616,10 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	}
 	projects, groups, err := s.projectList()
 	if err != nil {
-		requestError(w, errors.New("无法读取项目列表，请检查项目配置"))
+		if storagepath.DirectoryIssue(err) == "" {
+			err = errors.New("无法读取项目列表，请检查项目配置")
+		}
+		requestError(w, err)
 		return
 	}
 	directory := s.environmentDir()
@@ -634,6 +638,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if m := s.clientMounts[s.clientWorkspace]; s.clientWorkspace != "" && (m == nil || !m.live()) {
 		projectError = "当前本机项目已断开，请重新共享或选择其他项目。"
 	}
+	job := s.jobs.snapshot()
 	view := map[string]any{
 		"account_desktops_supported": s.accountDesktopsSupported(),
 		"portable_browser_state":     1,
@@ -646,7 +651,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"local_vm_storage":               localStorage, "project_error": projectError, "project_errors": slices.Clone(s.projectErrors),
 		"storage_recovery": s.storageRecoveryStatusLocked(),
 		"storage_missing":  s.missingStorageDirectory != "",
-		"keyboard":         s.preferences.Keyboard, "auto_timezone": s.preferences.AutoTimezone, "job": s.jobs.snapshot(),
+		"keyboard":         s.preferences.Keyboard, "auto_timezone": s.preferences.AutoTimezone, "job": job,
 		"location": s.location, "network_error": s.currentNetworkErrorLocked(), "can_restore": e == nil,
 		"network_paused": s.networkPaused, "network_open": s.networkOpenLocked(time.Now()),
 		"safety": s.safety, "environment_update_required": s.guestUpdateRequired, "environment_update_error": s.guestUpdateError,
@@ -666,6 +671,11 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		view["host_cli_browser"] = s.hostCLIBrowser
 	}
 	s.mu.Unlock()
+	if desktopclient.RequestInitiator(r) == desktopclient.JobInitiatorSetup && localStorage && !running && !job.Running {
+		if err := s.installMemoryCheck(); err != nil {
+			view["install_memory_issue"] = err.Error()
+		}
+	}
 	view["abandoned_guests"] = s.abandonedGuestList()
 	view["abandoned_environment"] = s.abandonedEnvironmentSystem()
 	if system, err := s.installedLinuxSystem(); err != nil {

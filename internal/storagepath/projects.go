@@ -26,6 +26,18 @@ var (
 	ErrProjectBoundary = errors.New("目录与隔离项目授权冲突，拒绝共享或迁移")
 )
 
+// Keep recovery checks compatible without exposing local paths in diagnostics.
+type directoryRecovery string
+
+func (e directoryRecovery) Error() string { return string(e) }
+func (directoryRecovery) Unwrap() error   { return ErrProjectRecovery }
+
+// DirectoryIssue returns only fixed, path-free messages suitable for the project picker.
+func DirectoryIssue(err error) string {
+	issue, _ := err.(directoryRecovery)
+	return string(issue)
+}
+
 type Project struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -187,7 +199,7 @@ func ReadPolicy(profile string, c Catalog, item Project) (Policy, error) {
 func (p Policy) Check(profile string) error {
 	id, e := DirectoryID(p.Workspace)
 	if e != nil || id != p.DirectoryID {
-		return ErrProjectRecovery
+		return directoryRecovery("项目专属文件夹无法访问或身份已变。请把原文件夹恢复到登记位置，勿新建同名文件夹。")
 	}
 	if !present(filepath.Join(profile, PendingFile)) {
 		record, e := ReadRecord(profile)
@@ -202,17 +214,17 @@ func (p Policy) Check(profile string) error {
 		if present(Anchor(profile)) {
 			physical, e := Physical(Anchor(profile))
 			if e != nil || !paths.Equal(physical, expected) {
-				return ErrProjectRecovery
+				return directoryRecovery("虚拟机存储目录或链接异常。请接回原磁盘，若已改名或移动，请将原文件夹恢复到登记位置，勿新建同名文件夹。")
 			}
 			if lima, e := Physical(filepath.Join(physical, "lima")); e != nil || !paths.Equal(lima, filepath.Join(physical, "lima")) {
-				return ErrProjectRecovery
+				return directoryRecovery("虚拟机磁盘目录或链接异常，请恢复原存储目录结构后重试。")
 			}
 		}
 	}
 	transfer := Transfers(profile)
 	id, e = DirectoryID(transfer)
 	if e != nil || id != p.TransferID {
-		return ErrProjectRecovery
+		return directoryRecovery("项目下载目录无法访问或身份已变。请把原文件夹恢复到登记位置，勿新建同名文件夹。")
 	}
 	var env struct {
 		Directory string

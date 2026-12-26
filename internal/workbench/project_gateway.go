@@ -24,7 +24,7 @@ func projectStartup(profile string, setup bool) (*os.File, error) {
 	if err != nil {
 		return nil, errors.New("无法取得项目启动锁，请等待其他项目完成安装或启动后重试")
 	}
-	if err = cage.SampleHostMemory().StartupShortfall(); err != nil {
+	if err = cage.SampleHostMemory().ProjectStartupShortfall(); err != nil {
 		lease.Close()
 		return nil, err
 	}

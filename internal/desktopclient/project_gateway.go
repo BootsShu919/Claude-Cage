@@ -179,6 +179,7 @@ func (d *DesktopGateway) ProjectStatus(ctx context.Context) (ProjectList, error)
 				row := &out.Projects[i]
 				local, e := d.Projects.Controller(row.ID)
 				if e != nil {
+					row.Message = sp.DirectoryIssue(e)
 					continue
 				}
 				probe, cancel := context.WithTimeout(ctx, 3*time.Second)

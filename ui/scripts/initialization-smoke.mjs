@@ -160,11 +160,27 @@ for (const platform of ["darwin", "windows", "linux"]) {
     assert.equal(await page.getByRole("combobox", { name: "客户机系统" }).count(), 0, "a new environment offers no system choice");
     assert.equal(await page.locator(".guest-system-picker").count(), 0);
     if (evidence) await page.screenshot({ path: `${evidence}/${platform}-system.png`, fullPage: true });
+    if (platform === "windows") {
+      const next = page.getByRole("button", { name: "下一步：配置代理" });
+      const failure = "虚拟机存储目录或链接异常。请将原文件夹恢复到登记位置。";
+      await page.route("**/api/status", route => route.fulfill({ status: 400, contentType: "text/plain; charset=utf-8", body: failure }));
+      await page.getByText(failure, { exact: true }).waitFor();
+      assert.ok(await next.isDisabled());
+      await page.unroute("**/api/status");
+      await page.getByText(failure, { exact: true }).waitFor({ state: "hidden" });
+    }
     await page.getByRole("button", { name: "下一步：配置代理" }).click();
     await page.getByRole("heading", { name: "连接你的网络代理" }).waitFor();
     await page.getByRole("button", { name: "上一步", exact: true }).click();
     await storage.getByLabel("存储目录", { exact: true }).waitFor();
+    if (platform === "windows") state.status.install_memory_issue = "Windows 系统提交余量不足 3 GiB";
     await page.getByRole("button", { name: "下一步：配置代理" }).click();
+    if (platform === "windows") {
+      await page.getByText("主机内存紧张，请关闭不需要的应用。").waitFor();
+      assert.ok(await page.getByRole("button", { name: "开始安装", exact: true }).isDisabled());
+      assert.equal(starts, 0);
+      delete state.status.install_memory_issue;
+    }
     await page.getByRole("button", { name: "开始安装", exact: true }).click();
     const progress = page.getByRole("region", { name: "环境安装进度" });
     await progress.getByText("25 MiB / 100 MiB", { exact: true }).waitFor();

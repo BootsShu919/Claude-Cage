@@ -12,7 +12,21 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestos"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
+
+// Match projectStartup's minimum before recording an installation. The
+// startup lease still rechecks the live budget immediately before launch.
+func (s *Server) installMemoryCheck() error {
+	if !storagepath.Managed(s.profile) {
+		return nil
+	}
+	sample := s.installMemorySample
+	if sample == nil {
+		sample = cage.SampleHostMemory
+	}
+	return sample().ProjectStartupShortfall()
+}
 
 func (s *Server) writeInitialization(r *http.Request, record initializationRecord) error {
 	lifetime := s.lifetimeContext()
@@ -268,6 +282,11 @@ func (s *Server) initialization(w http.ResponseWriter, r *http.Request) {
 		}
 	case "install":
 		if state.Required {
+			if !s.vmRunning() {
+				if err = s.installMemoryCheck(); err != nil {
+					break
+				}
+			}
 			err = s.writeInitialization(r, initializationRecord{Version: 1, Started: true})
 			if err == nil && desktopclient.RequestInitiator(r) != desktopclient.JobInitiatorAgent {
 				s.claimDesktopOnboarding()

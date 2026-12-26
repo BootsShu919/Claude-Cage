@@ -37,6 +37,7 @@ export function ProjectRows({ model, compact = false }) {
           {!windowOnly && <button className="icon-button" disabled={busy} aria-label={tr("{0} 的操作", row.name)}
             onClick={() => manage(row)}><MoreHorizontal size={15}/></button>}
         </div>
+        {!row.known && row.message && <small role="alert">{tr(row.message)}</small>}
         {open && <button className="pool-browser" disabled={disabled} onClick={() => select(row, "browser")}><Globe2 size={14}/>{tr("浏览器")}</button>}
       </div>;
     })}

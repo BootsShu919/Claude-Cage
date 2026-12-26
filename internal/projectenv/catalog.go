@@ -77,6 +77,9 @@ func (pool Pool) Resolve(id string) (string, error) {
 	}
 	dir := pool.profile(id)
 	p, err := sp.ManagedPolicy(dir)
+	if sp.DirectoryIssue(err) != "" {
+		return "", err
+	}
 	if err != nil || p.ID != id {
 		return "", sp.ErrProjectRecovery
 	}
