@@ -759,11 +759,11 @@ export function installRemoteInput(
     physical.clear();
     handled.clear();
   };
-  const release = () => {
+  const release = (keepCopy = false) => {
     clearTimeout(keyCaretTimer);
     nativeCaret = null;
     flushText();
-    cancelCopy();
+    if (!keepCopy) cancelCopy();
     cancelSymbols();
     releaseKeys();
   };
@@ -774,9 +774,10 @@ export function installRemoteInput(
     if (document.visibilityState === "hidden") deactivateWindow();
   });
   on(window, "blur", () => {
-    // Moving between the native editor and WebView2 also raises DOM blur.
+    // The first caret report after reconnect can move focus to our Win32
+    // editor before Firefox replies. Actual window deactivation cancels above.
     if (!window.chrome?.webview) focusHandoff = null;
-    release();
+    release(projectCopy && nativeOwned && window.chrome?.webview && window.cageWindowFocused === true);
   });
   on(
     document,

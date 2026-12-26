@@ -1270,6 +1270,39 @@ test("project Ctrl+C accepts one fresh Unicode text after the input fence, never
     assert.equal(f.reads(), 0);
   } finally { f.controller.dispose(); }
 });
+test("first project copy survives the reconnected viewer's native IME handoff only", async () => {
+  const clock = fakeClock();
+  const writes = [];
+  let activated = false;
+  const f = projectDisplay(() => true, {
+    ...clock,
+    surface: { width: 640, height: 480, getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 480 }) },
+    caretRect: async () => ({ available: true, rect: [16, 20, 1, 24] }),
+    native: async (action, request) => {
+      if (action === "clipboardRevision") return 42;
+      if (action === "clipboardWrite") writes.push(request.text);
+      if (action === "remoteInput" && request.operation === "activate") {
+        activated = true;
+        f.doc.hasFocus = () => false;
+        f.win.dispatchEvent(new Event("blur"));
+      }
+      return true;
+    },
+  });
+  try {
+    f.win.chrome = { webview: {} };
+    f.win.cageNativeIMEAvailable = f.win.cageWindowFocused = true;
+    f.rfb.focus();
+    await f.controller.copy();
+    await clock.advance(0); // First caret report arrives before the clipboard reply.
+    assert.ok(activated);
+    f.emit("first");
+    await f.controller.copy();
+    f.win.dispatchEvent(new Event("cage-window-deactivated"));
+    f.emit("background");
+    assert.deepEqual(writes, ["first"]);
+  } finally { f.controller.dispose(); }
+});
 test("project copy rejects invalid data and expires on timeout, blur, lock or project switch", async () => {
   let current = true, expire;
   const f = projectDisplay(() => current, { setTimeout(fn, ms) { if (ms === 2000) expire = fn; } });
