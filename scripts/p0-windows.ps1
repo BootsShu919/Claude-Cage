@@ -5,6 +5,7 @@ param(
     [ValidateSet('Check', 'Build', 'Test', 'Controllers', 'Projects', 'Gateway', 'Egress', 'Identity', 'Tree', 'Bridge', 'Trial', 'Extended', 'Soak', 'OfflineVM')]
     [string]$Action = 'Check',
     [string]$SoakExecutable,
+    [switch]$TrialInstaller,
     [ValidateRange(0, 1440)][int]$SoakMinutes = 0,
     [string]$Lab = (Join-Path $PSScriptRoot '..\..\.p0')
 )
@@ -207,6 +208,13 @@ try {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
             "$hash  $(Split-Path $zip -Leaf)" | Set-Content -LiteralPath "$zip.sha256" -Encoding ascii
             Write-Output "TRIAL=$app"
+            if ($TrialInstaller) {
+                $setup = "$app-win-x64-Setup.exe"
+                makensis.exe /V2 /INPUTCHARSET UTF8 "/DAPP=$app" "/DBUILD=$(Split-Path $app -Leaf)" "/DOUTPUT=$setup" packaging/windows/CageTrial.nsi
+                $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash
+                "$hash  $(Split-Path $setup -Leaf)" | Set-Content -LiteralPath "$setup.sha256" -Encoding ascii
+                Write-Output "SETUP=$setup"
+            }
         }
     }
 } finally {
