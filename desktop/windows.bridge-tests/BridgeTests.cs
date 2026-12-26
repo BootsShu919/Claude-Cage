@@ -98,6 +98,8 @@ internal sealed partial class MainWindow
             Console.WriteLine("PASS synthetic consent popup contained");
             await Run("managed input and file routes", """
                 await send("bindView", "A", {managed:true});
+                const revision = await send("clipboardRevision", "A");
+                check((await send("clipboardWrite", "A", {revision: (revision - 1) >>> 0, text:"stale"})).superseded);
                 for (const action of ["uploadHostFiles","desktopFileAction","saveBrowserDownload",
                        "browserDownloadAction","clipboardSyncRead","clipboardSyncWrite","clipboardReadContent"])
                   await denied(send(action,"A"));

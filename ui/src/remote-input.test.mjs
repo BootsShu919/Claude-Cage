@@ -134,6 +134,7 @@ function fixture(native = false, browserComposition = false, options = {}) {
       syncClipboard: options.syncClipboard,
       preparePaste: options.preparePaste,
       copyText: options.copyText,
+      projectCopy: options.projectCopy,
       onStatus: (t) => statuses.push(t),
       onFallback: options.onFallback || (() => {}),
       isActive: options.isActive || (() => true),
@@ -1230,6 +1231,61 @@ test("local fields and native keyboard mode do not acquire mapped shortcuts", ()
   } finally {
     f.controller.dispose();
   }
+});
+function projectDisplay(current = () => true, options = {}) {
+  const requests = [];
+  const f = fixture(true, false, {
+    projectCopy: current, clipboardActive: () => true,
+    native: async (action, value) => {
+      if (action === "clipboardRevision") return 42;
+      requests.push({ action, ...value });
+      return true;
+    },
+    onFallback: () => assert.fail("must never expose a cached clipboard"),
+    ...options,
+  });
+  f.setMode("windows");
+  const emit = text => {
+    const event = new Event("clipboard");
+    event.detail = { text };
+    f.rfb.dispatchEvent(event);
+  };
+  return { ...f, requests, emit };
+}
+test("project Ctrl+C accepts one fresh Unicode text after the input fence, never syncs", async () => {
+  const f = projectDisplay();
+  try {
+    f.armCopy();
+    f.emit("selection");
+    f.key("keydown", "c", "KeyC", { ctrlKey: true });
+    f.emit("before fence");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(f.keys.some(([, code, down]) => code === "KeyC" && down));
+    f.emit("跨行\n🙂");
+    f.emit("later");
+    await f.controller.copy("x");
+    f.emit("cut");
+    assert.deepEqual(f.requests, [{action: "clipboardWrite", text: "跨行\n🙂", revision: 42}]);
+    assert.equal(f.controller.text(), "");
+    assert.equal(f.reads(), 0);
+  } finally { f.controller.dispose(); }
+});
+test("project copy rejects invalid data and expires on timeout, blur, lock or project switch", async () => {
+  let current = true, expire;
+  const f = projectDisplay(() => current, { setTimeout(fn, ms) { if (ms === 2000) expire = fn; } });
+  try {
+    for (const invalid of [undefined, "", "a\0b", { png: "123" }, { files: ["a"] }, "中".repeat(700000)]) {
+      await f.controller.copy();
+      f.emit(invalid);
+    }
+    for (const cancel of [() => expire(), () => f.win.dispatchEvent(new Event("blur")),
+      () => f.controller.deactivate(), () => { current = false; }]) {
+      await f.controller.copy();
+      cancel();
+      f.emit("late");
+    }
+    assert.deepEqual(f.requests, []);
+  } finally { f.controller.dispose(); }
 });
 test("background clipboard notifications never write to the host", async () => {
   const f = fixture();

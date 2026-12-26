@@ -144,7 +144,7 @@ internal static class SharedClipboard
         canceled.Cancel(); canceled.Dispose();
     }
     [DllImport("user32.dll")]
-    private static extern uint GetClipboardSequenceNumber();
+    internal static extern uint GetClipboardSequenceNumber();
     public static uint Revision
     {
         get

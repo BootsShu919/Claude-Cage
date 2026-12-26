@@ -762,7 +762,11 @@ internal sealed partial class MainWindow : Form
                         result = ShowPickerDialog(picker) == DialogResult.OK ? picker.SelectedPath : "";
                     break;
                 case "clipboardRead": result = await SharedClipboard.ReadOnSta(Clipboard.GetText, lifetime.Token); break;
-                case "clipboardRevision": result = SharedClipboard.Revision; break;
+                case "clipboardRevision":
+                    // Manual project copies don't need the shared file cache watcher.
+                    result = desktopView.Allows("clipboardSyncRead", viewID, "")
+                        ? SharedClipboard.Revision : SharedClipboard.GetClipboardSequenceNumber();
+                    break;
                 case "clipboardSyncCancel": SharedClipboard.Cancel(); result = true; break;
                 case "clipboardSyncRead": result = await SharedClipboard.Read(request, lifetime.Token); break;
                 case "clipboardSyncWrite": result = await SharedClipboard.Write(request, lifetime.Token); break;
@@ -837,6 +841,20 @@ internal sealed partial class MainWindow : Form
                     break;
                 }
                 case "clipboardWrite":
+                    if (request.TryGetProperty("revision", out var copyRevision))
+                    {
+                        result = SharedClipboard.WithRetry<object>(() =>
+                        {
+                            if (Form.ActiveForm != this || copyRevision.GetUInt32() != SharedClipboard.GetClipboardSequenceNumber())
+                                return new { superseded = true };
+                            var plain = request.Text("text");
+                            if (plain.Length == 0 || plain.Contains('\0') || System.Text.Encoding.UTF8.GetByteCount(plain) > 2 * 1024 * 1024)
+                                throw new InvalidDataException("请复制不超过 2 MB 的纯文本");
+                            Clipboard.SetText(plain);
+                            return true;
+                        });
+                        break;
+                    }
                     SharedClipboard.WithRetry(() => { if (request.Text("text") is { Length: > 0 } text) Clipboard.SetText(text); else Clipboard.Clear(); });
                     result = true; break;
                 case "refreshLanguage":

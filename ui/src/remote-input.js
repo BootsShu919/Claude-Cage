@@ -16,7 +16,7 @@ export function installRemoteInput(
   transport,
   container,
   { mode, claudeDesktop = false, systemClipboard = () => true, clipboardActive = () => window.cageSharedClipboardActive,
-    syncClipboard = () => window.cageSyncClipboard(), onStatus, onFallback, isActive,
+    syncClipboard = () => window.cageSyncClipboard(), onStatus, onFallback, isActive, projectCopy,
     insertText, insertComposition, caretRect, surface, inputLabel = "Cage 网页输入", tabId: getTargetId = () => "", pasteContent, preparePaste, setCopyContext, copyText },
 ) {
   const listeners = [],
@@ -28,6 +28,7 @@ export function installRemoteInput(
     copyRequested = false,
     copyContext = "",
     copyRevision,
+    projectSelection,
     copyTimer,
     pending = 0,
     composing = false,
@@ -76,17 +77,19 @@ export function installRemoteInput(
     isActive() &&
     (nativeOwned || container.contains(document.activeElement) ||
       document.activeElement === target);
-  const sharedClipboard = () => systemClipboard() && clipboardActive();
+  const sharedClipboard = () => !projectCopy && systemClipboard() && clipboardActive();
   const shortcutModifier = () => {
     return physical.has("ControlRight") ? [0xffe4, "ControlRight"] : [0xffe3, "ControlLeft"];
   };
   const cancelCopy = () => {
+    projectSelection = undefined;
     copyContext = "";
     copyRevision = undefined;
     copyRequested = false;
     clearTimeout(copyTimer);
   };
   const prepareCopy = () => {
+    if (projectCopy) return cancelCopy();
     if (!isActive() || disposed) return;
     // The shared clipboard delivers guest copies independently of RFB input.
     if (sharedClipboard()) {
@@ -578,9 +581,42 @@ export function installRemoteInput(
       onFallback(lastText, "未收到新的选中文本，可在这里复制 Cage 剪贴板。");
     }, 1600);
   };
+  // Wait for earlier display input before accepting one new RFB text event.
+  // Never fall back to a previously observed guest clipboard.
+  const copyProjectText = () => {
+    cancelCopy();
+    const context = copyContext = crypto.randomUUID();
+    const valid = () => !disposed && copyContext === context && projectCopy() && focused() &&
+      document.visibilityState !== "hidden" && (nativeOwned || document.hasFocus());
+    const fail = () => {
+      if (valid()) say("未复制，请重新选中文字后按 Ctrl+C。");
+      if (copyContext === context) cancelCopy();
+    };
+    if (!valid()) return;
+    const revision = native("clipboardRevision").catch(() => undefined);
+    copyTimer = setTimeout(fail, 2000);
+    return transport.runKeyAction(async sendKey => {
+      const expected = await revision;
+      if (!valid() || !Number.isInteger(expected)) return fail();
+      projectSelection = async text => {
+        if (!valid() || typeof text !== "string" || !text || text.includes("\0") ||
+            new TextEncoder().encode(text).length > 2 * 1024 * 1024) return fail();
+        clearTimeout(copyTimer);
+        const result = await native("clipboardWrite", { text, revision: expected });
+        if (valid()) say(result?.superseded ? "本机剪贴板已更新，请重新复制。" : "已复制到本机");
+        if (copyContext === context) cancelCopy();
+      };
+      for (const args of shortcutKeys("c")) sendKey(...args);
+    }).catch(fail);
+  };
   const copy = (key = "c") => {
     if (disposed || !isActive()) return;
     flushText();
+    if (projectCopy) {
+      if (key === "c") return copyProjectText();
+      cancelCopy();
+      return chord(key);
+    }
     copyRequested = true;
     say("正在复制所选文本…");
     clearTimeout(copyTimer);
@@ -670,6 +706,12 @@ export function installRemoteInput(
     return receive(readClipboardContent(), preparation);
   };
   on(transport.events, "clipboard", async (event) => {
+    if (projectCopy) {
+      const accept = projectSelection;
+      projectSelection = undefined;
+      if (accept) await accept(event.detail.text).catch(() => say("复制失败，请重新选择文字。"));
+      return;
+    }
     lastText = event.detail.text;
     if (sharedClipboard()) {
       copyRequested = false;

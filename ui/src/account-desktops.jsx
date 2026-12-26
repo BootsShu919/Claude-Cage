@@ -661,6 +661,7 @@ export function DesktopPane({
       clearHandshake,
       reconnectTimer;
     const valid = () => live && current.current.visible;
+    const { project_id, connection_id } = getClientContext();
     setConnected(false);
     setMessage("正在连接…");
     setSizeError(false);
@@ -750,6 +751,9 @@ export function DesktopPane({
             container,
             {
               claudeDesktop,
+              projectCopy: project_id && account.browser_profile && window.chrome?.webview
+                ? () => getClientContext().project_id === project_id && getClientContext().connection_id === connection_id
+                : undefined,
               systemClipboard: () => current.current.systemClipboard,
               clipboardActive: () => clipboardReady.current,
               syncClipboard: async () => {
