@@ -174,10 +174,11 @@ func TestProjectGatewayExecutable(t *testing.T) {
 	if !capabilities.ProjectManagement || !capabilities.ProjectEnvs {
 		t.Fatal("trusted window has no project manager")
 	}
+	projectCount := 2
 	list := func() dc.ProjectList {
 		var l dc.ProjectList
 		call("client/project-envs", nil, &l, 200)
-		if len(l.Projects) != 2 {
+		if len(l.Projects) != projectCount {
 			t.Fatal("missing projects")
 		}
 		return l
@@ -339,7 +340,7 @@ func TestProjectGatewayExecutable(t *testing.T) {
 	if view.Workspace != filepath.Join(home, "B") {
 		t.Fatal("wrong B workspace")
 	}
-	if checkProjectUpdate(root) == nil {
+	if checkProjectUpdate(root, true) == nil {
 		t.Fatal("update with active controllers")
 	}
 	// Fail only this test's direct child. The gateway cannot suspend B
@@ -499,7 +500,7 @@ func TestProjectGatewayExecutable(t *testing.T) {
 	if last.Active != "" {
 		t.Fatal("stale active project")
 	}
-	if err = checkProjectUpdate(root); err != nil {
+	if err = checkProjectUpdate(root, true); err != nil {
 		t.Fatal(err)
 	}
 	dir = filepath.Join(home, "C")
@@ -557,15 +558,35 @@ func TestProjectGatewayExecutable(t *testing.T) {
 				lock.Close()
 				t.Fatal(e)
 			}
-			blocked := checkProjectUpdate(root)
+			blocked := checkProjectUpdate(root, false)
 			lock.Close()
 			if blocked == nil {
 				t.Fatal("upgrade with archived owner")
 			}
-			if e = checkProjectUpdate(root); e != nil {
+			if e = checkProjectUpdate(root, false); e != nil {
 				t.Fatal(e)
 			}
 			call("client/candidate", dc.SwitchRequest{Mode: "local", ProjectID: id, Revision: rev + 1, ConnectionID: last.ConnectionID}, nil, 409)
 		}
+	}
+	// Reopening a stopped project can leave only an idle controller at update.
+	projectCount++ // C was restored above.
+	selectProject(a, false)
+	if !list().Projects[0].ServiceRunning {
+		t.Fatal("expected idle project controller")
+	}
+	// Use the matching binary: a go test process has a different controller identity.
+	update := exec.CommandContext(ctx, exe, "prepare-update", "--json")
+	update.Dir = home
+	host.HideCommandWindow(update)
+	out, err := update.Output()
+	var updateResult struct{ Status string }
+	if err != nil || json.Unmarshal(out, &updateResult) != nil || updateResult.Status != "prepared" {
+		t.Fatalf("idle update: %v %s", err, out)
+	}
+	c.Close()
+	c = nil
+	if st, err := local.Status(ctx); err != nil || !st.Known || st.ServiceRunning {
+		t.Fatalf("idle controller remained after gateway exit: %v", err)
 	}
 }

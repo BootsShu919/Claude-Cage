@@ -144,7 +144,7 @@ func (d *desktopLocal) SessionGone(s *remotehost.Session) bool {
 // Updating the installed executable never grants permission to stop other
 // projects. Check both before touching the ordinary workload and after the
 // gateway has stopped accepting new selections.
-func checkProjectUpdate(root string) error {
+func checkProjectUpdate(root string, releaseIdle bool) error {
 	if _, err := os.Stat(root); os.IsNotExist(err) {
 		return nil
 	}
@@ -173,8 +173,19 @@ func checkProjectUpdate(root string) error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		st, err := local.Status(ctx)
+		if err == nil && st.Known && st.ServiceRunning && !st.Busy && !st.Running && st.LiveTerminals == 0 && releaseIdle {
+			// A window can reconnect to a stopped project during shutdown.
+			// Only after the gateway exits, release the exact idle snapshot.
+			// Stop=false also refuses any workload admitted in the meantime.
+			entry := filepath.Dir(desktopclient.DesktopConfigPath(filepath.Join(root, "config.json")))
+			if desktopclient.ControllerLockFree(entry) && !desktopclient.ControllerLaunchPending(entry) {
+				if err = local.Release(ctx, st, false); err == nil {
+					st, err = local.Status(ctx)
+				}
+			}
+		}
 		cancel()
-		if err != nil || !st.Known || st.ServiceRunning || st.Busy || st.Running || st.LiveTerminals > 0 {
+		if err != nil || !st.Known || releaseIdle && st.ServiceRunning || st.Busy || st.Running || st.LiveTerminals > 0 {
 			return errors.New("请先确认并停止隔离项目 " + item.Name + "，再更新 Cage")
 		}
 	}
