@@ -207,7 +207,18 @@ func TestProjectGatewayExecutable(t *testing.T) {
 			action = "cancel"
 		}
 		next := dc.ClientContext{}
-		call("client/"+action, dc.SwitchRequest{ConnectionID: l.ConnectionID, CandidateID: state.Candidate.ID}, &next, 200)
+		req := dc.SwitchRequest{ConnectionID: l.ConnectionID, CandidateID: state.Candidate.ID}
+		code, reason, err := c.CallReason(ctx, "POST", "/api/client/"+action, req, &next)
+		if err != nil || code != 200 {
+			if err == nil && code == 409 {
+				current := list()
+				if current.Active != l.Active || current.ConnectionID != l.ConnectionID {
+					t.Fatal("rejected switch changed active project or generation")
+				}
+				t.Log("rejected switch retained active project and generation")
+			}
+			t.Fatalf("client/%s: got %d want 200 (%s) %v", action, code, reason, err)
+		}
 		if !discard && (next.ProjectID != id || next.ConnectionID == l.ConnectionID) {
 			t.Fatal("commit identity")
 		}
@@ -372,15 +383,23 @@ func TestProjectGatewayExecutable(t *testing.T) {
 		// Keep the same gateway and two real controllers. No VM, network
 		// proxy, saved credentials or background tasks outside this fixture.
 		ports := map[int]bool{}
-		for _, profile := range []string{entry, filepath.Join(root, "p", a), filepath.Join(root, "p", b)} {
-			var record struct {
-				Port int `json:"port"`
+		readOwner := func(profile string) dc.ControlFile {
+			t.Helper()
+			controller, err := dc.OpenController(profile)
+			if err != nil {
+				t.Fatal("controller record unavailable during soak")
 			}
-			data, e := os.ReadFile(filepath.Join(profile, "control.json"))
-			if e != nil || json.Unmarshal(data, &record) != nil || record.Port < 1 || ports[record.Port] {
+			defer controller.Close()
+			return controller.Record
+		}
+		owners := make(map[string]dc.ControlFile)
+		for _, profile := range []string{entry, filepath.Join(root, "p", a), filepath.Join(root, "p", b)} {
+			record := readOwner(profile)
+			if ports[record.Port] {
 				t.Fatal("controller ports overlap or missing")
 			}
 			ports[record.Port] = true
+			owners[profile] = record
 		}
 		t.Log("three distinct loopback controller ports")
 		start := time.Now()
@@ -416,8 +435,19 @@ func TestProjectGatewayExecutable(t *testing.T) {
 			}
 			current := list()
 			for j, row := range current.Projects {
-				if !row.ServiceRunning || row.ControllerID != l.Projects[j].ControllerID {
-					t.Fatal("controller replaced during soak")
+				if row.ID != l.Projects[j].ID {
+					t.Fatal("unexpected project order during soak")
+				}
+				// ControllerID also changes with jobs, VM owners and terminals.
+				profile := filepath.Join(root, "p", row.ID)
+				if readOwner(profile) != owners[profile] {
+					t.Fatalf("controller record changed for project %d at switch %d", j, i+1)
+				}
+				if !row.Known || !row.ServiceRunning || row.ControllerID == "" {
+					t.Fatalf("controller status unavailable for project %d at switch %d (known=%t running=%t)", j, i+1, row.Known, row.ServiceRunning)
+				}
+				if row.ControllerID != l.Projects[j].ControllerID {
+					t.Fatalf("workload snapshot changed for project %d at switch %d", j, i+1)
 				}
 			}
 			if i%20 == 19 {

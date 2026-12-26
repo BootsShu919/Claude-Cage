@@ -1,0 +1,150 @@
+{
+  "date": "2026-12-25",
+  "trial_build": "0a503ebc",
+  "scope": "Windows x64, independent P6 trial, synthetic local HTTP and shell tasks, no authenticated Code workload",
+  "guest_probe": {
+    "same_test_pair": true,
+    "different_vms": true,
+    "different_exits": true,
+    "both_tasks_advanced": true,
+    "same_guests_throughout": true,
+    "no_sampling_gap": true,
+    "passed": true,
+    "intervals": 960,
+    "elapsed_seconds": 28801.09,
+    "A": {
+      "firefox_received": true,
+      "no_foreign_marker": true,
+      "browser_marker_persisted": true,
+      "peer_hidden": true,
+      "guest_browser_exit_equal": true,
+      "http_at_utc": "2026-12-25T15:03:45Z"
+    },
+    "B": {
+      "firefox_received": true,
+      "no_foreign_marker": true,
+      "browser_marker_persisted": true,
+      "peer_hidden": true,
+      "guest_browser_exit_equal": true,
+      "http_at_utc": "2026-12-25T15:04:16Z"
+    }
+  },
+  "switches": {
+    "commit_latency_ms": {
+      "n": 100,
+      "p50": 78.0,
+      "p95": 203.0,
+      "max": 281.0
+    },
+    "correct_instance": 100,
+    "stale_requests_rejected": 100
+  },
+  "status": {
+    "samples": 961,
+    "start_utc": "2026-12-25T15:04:57Z",
+    "end_utc": "2026-12-25T23:05:17Z",
+    "max_gap_s": 30.14,
+    "TestA": {
+      "running_samples": 961,
+      "ticks_advanced": 28424,
+      "stalled_intervals": 0,
+      "gate_closed_samples": 122,
+      "first_closed_utc": "2026-12-25T22:04:44Z",
+      "log_suspended_utc": "2026-12-25T22:04:26Z",
+      "log_recovered_utc": "2026-12-25T23:55:47Z",
+      "fresh_terminal_and_browser_match_original_exit": true,
+      "recheck_firefox_utc": "2026-12-25T23:58:14Z",
+      "cookie_observations": [
+        "new",
+        "same",
+        "same",
+        "same"
+      ],
+      "probe_stop": "finish"
+    },
+    "TestB": {
+      "running_samples": 961,
+      "ticks_advanced": 28425,
+      "stalled_intervals": 0,
+      "gate_closed_samples": 121,
+      "first_closed_utc": "2026-12-25T22:05:14Z",
+      "log_suspended_utc": "2026-12-25T22:04:51Z",
+      "log_recovered_utc": "2026-12-25T23:56:28Z",
+      "fresh_terminal_and_browser_match_original_exit": true,
+      "recheck_firefox_utc": "2026-12-25T23:57:57Z",
+      "cookie_observations": [
+        "new",
+        "same",
+        "same",
+        "same"
+      ],
+      "probe_stop": "finish"
+    }
+  },
+  "network_incident": {
+    "cause_observed": "proxy connection timeouts; upstream cause unknown",
+    "recovery": "automatic, after status sampling ended",
+    "continuous_internet": false,
+    "public_exit_checks": "point-in-time only"
+  },
+  "trial_processes": {
+    "samples": 960,
+    "start": "2026-12-25T07:02:26.6339260-08:00",
+    "end": "2026-12-25T15:02:35.9606885-08:00",
+    "max_gap_s": 30.06,
+    "scope": "Cage, QEMU, Mihomo in trial directory only",
+    "process_set_changed": false,
+    "processes": 12,
+    "vms": 2,
+    "proxies": 2,
+    "distinct_control_ports": 3,
+    "disk_images": 4,
+    "peak_working_set_bytes": 6523817984,
+    "peak_vm_working_set_bytes": 5608140800,
+    "image_file_length_growth_bytes": 25821184
+  },
+  "isolated_gateway_executable": {
+    "scope": "temporary controllers, no VM or guest login; separate from 8h guest probe",
+    "unpaced": {
+      "passed_rounds": 18,
+      "failed_rounds": 2,
+      "switches_in_passed_rounds": 1800,
+      "stale_rejected_in_passed_rounds": 1800,
+      "controller_start_ms_passed_rounds_only": {
+        "n": 36,
+        "p50": 261.249,
+        "p95": 265.55,
+        "max": 266.069
+      },
+      "failures": [
+        "commit HTTP 409 candidate not ready",
+        "service or workload snapshot mismatch, process replacement unconfirmed"
+      ]
+    },
+    "with_owner_checks": {
+      "passed_rounds": 5,
+      "failed_rounds": 0,
+      "switches_in_passed_rounds": 500,
+      "stale_rejected_in_passed_rounds": 500,
+      "controller_start_ms_passed_rounds_only": {
+        "n": 10,
+        "p50": 261.967,
+        "p95": 263.998,
+        "max": 263.998
+      },
+      "timing": "CAGE_P6_SOAK=10s, 100 switches per round with initial pacing"
+    },
+    "unpaced_with_owner_checks": {
+      "passed_rounds": 5,
+      "failed_rounds": 0,
+      "switches_in_passed_rounds": 500,
+      "stale_rejected_in_passed_rounds": 500,
+      "controller_start_ms_passed_rounds_only": {
+        "n": 10,
+        "p50": 261.631,
+        "p95": 263.312,
+        "max": 263.312
+      }
+    }
+  }
+}
