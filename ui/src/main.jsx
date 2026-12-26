@@ -2858,10 +2858,10 @@ function App() {
             {managed && <ProjectIndicator context={currentClient} revision={status.desktop_catalog_revision}
               onClick={() => setManagementPage("claude-accounts")} />}
             {managed && window.chrome?.webview && viewingAccountDesktop && !managementPage && !settingsOpen && !storageRecovery &&
-              <button type="button" title={tr("写入剪贴板")}
+              <span className="project-copy"><button type="button" title={tr("写入剪贴板")}
                 onClick={() => {
                   if (!accountDesktopControl.current?.copyProjectClipboard?.()) notify(tr("未连接"));
-                }}>{tr("复制")} → Windows</button>}
+                }}>{tr("复制")} → Windows</button></span>}
             {returnTab && desktopOpen && !managementPage && !settingsOpen && <span>
               <button type="button" onClick={() => returnToTerminal(returnTab)}>{tr("返回原终端")}</button>
             </span>}
@@ -2894,7 +2894,7 @@ function App() {
               </span>
             </button>
             <span className="status-divider" />
-            <button onClick={() => openSettings("region")}>
+            <button className="status-timezone" onClick={() => openSettings("region")}>
               <Clock3 size={12} />
               {settings.timezone}
               {settings.auto_timezone && (" " + (status.location?.retained_timezone ? tr("· 时区分歧") : tr("· 自动")))}

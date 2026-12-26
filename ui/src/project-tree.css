@@ -42,6 +42,16 @@
 .pool-budget span { padding: 12px; border: 1px solid var(--line); border-radius: 9px; color: var(--muted); }
 .pool-budget strong { display: block; margin-top: 6px; color: var(--strong); font-variant-numeric: tabular-nums; }
 .status-bar .pool-indicator { max-width: min(26vw, 270px); }
+@container status-bar (max-width: 84rem) {
+  .project-copy ~ .status-network-speed { display: none; }
+}
+@container status-bar (max-width: 72rem) {
+  .project-copy ~ .status-timezone { display: none; }
+}
+@container status-bar (max-width: 60rem) {
+  .pool-indicator:has(+ .project-copy) small { display: none; }
+  .project-copy ~ button .status-network-value { max-width: 11rem; overflow: hidden; text-overflow: ellipsis; }
+}
 .client-toolbar .pool-launch { margin-inline-start: auto; }
 .client-toolbar .pool-launch + .ssh-fallback { margin-left: 0; }
 .client-toolbar .pool-launch, .client-toolbar .ssh-fallback { flex-shrink: 0; }
