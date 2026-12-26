@@ -3,7 +3,7 @@ import { Globe2, Mail, ShieldCheck, TerminalSquare } from "lucide-react";
 import { api } from "./api";
 import { assertConnection, getClientContext } from "./client-context.mjs";
 import { useTranslation } from "./interface-language.mjs";
-import { acceptsProjectView, projectAccountState } from "./project-account-state.mjs";
+import { acceptsProjectView, projectAccountState, projectClaudeTerminal } from "./project-account-state.mjs";
 import "./project-account.css";
 
 const services = [
@@ -15,7 +15,8 @@ const services = [
   ["Yahoo Mail", "https://mail.yahoo.com/"],
 ];
 
-export function ProjectAccount({ ready, busy, paused, onSafety, login, enrollmentID, cancelLogin, focus, open, refresh }) {
+export function ProjectAccount({ ready, busy, paused, onSafety, login, enrollmentID, cancelLogin, focus, open, refresh,
+  tabs, active, select, create }) {
   const tr = useTranslation();
   const context = getClientContext();
   const { connection_id: connection, project_id: project } = context;
@@ -58,6 +59,7 @@ export function ProjectAccount({ ready, busy, paused, onSafety, login, enrollmen
     setError("");
     try {
       assertConnection(connection);
+      if (action === "terminal") return terminal ? select(terminal.id) : await create(state.account_id);
       if (action === "login") return await login(state.account_id, true);
       if (action === "cancel") return await cancelLogin();
       if (action === "browser" || action === "web") return await open(action === "web" ? "https://claude.ai/" : undefined);
@@ -84,7 +86,8 @@ export function ProjectAccount({ ready, busy, paused, onSafety, login, enrollmen
       setPending(false);
     }
   };
-  const { confirmed, verified, canConfirm, canAuthorize, needsRepair, canCorrect } = projectAccountState(state);
+  const { confirmed, verified, authorizing, canConfirm, canAuthorize, needsRepair, canCorrect } = projectAccountState(state, enrollmentID);
+  const terminal = verified && projectClaudeTerminal(tabs, state.account_id, active);
   const correcting = canCorrect && editing === state.expected;
   return <section className="project-account" aria-busy={pending}>
     {paused && <button onClick={onSafety}>{tr("恢复联网")} · {tr("网络与隔离检查")}</button>}
@@ -119,8 +122,8 @@ export function ProjectAccount({ ready, busy, paused, onSafety, login, enrollmen
         <section>
           <h2><Mail size={18} />{tr("邮箱登录")}</h2>
           <p>{confirmed ? tr("用户已确认邮箱") + " · " + new Date(state.confirmed).toLocaleString() : tr("等待登录")}</p>
-          <p>{tr("请在 Firefox 中登录并自行核对。Cage 不读取邮件或验证码。")}</p>
-          <form onSubmit={e => { e.preventDefault(); void run("mail"); }}>
+          {!confirmed && <form onSubmit={e => { e.preventDefault(); void run("mail"); }}>
+            <p>{tr("请在 Firefox 中登录并自行核对。Cage 不读取邮件或验证码。")}</p>
             <label>{tr("邮箱服务网址")}<input type="url" list="project-webmail" required value={url} autoComplete="off"
               placeholder="https://mail.google.com/" onChange={e => setURL(e.target.value)} /></label>
             <datalist id="project-webmail">{services.map(([name, address]) => <option key={address} value={address}>{name}</option>)}</datalist>
@@ -128,18 +131,28 @@ export function ProjectAccount({ ready, busy, paused, onSafety, login, enrollmen
             <button type="button" disabled={unavailable || !canConfirm} onClick={() => run("confirm")}>
               {tr("我已登录并核对邮箱")} · {state.expected}
             </button></div>
-          </form>
+          </form>}
         </section>
         <section>
           <h2>{verified ? <ShieldCheck size={18}/> : <TerminalSquare size={18}/>}Claude Code</h2>
-          <p role="status">{needsRepair ? (state.status === "changed" ? tr("登录身份已改变") + " " : "") + tr("请用原账号重新登录。") :
+          <p role="status" className={verified ? "verified" : undefined}>{authorizing ? tr("正在等待 Claude 授权…") :
+            needsRepair ? (state.status === "changed" ? tr("登录身份已改变") + " " : "") + tr("请用原账号重新登录。") :
             verified ? tr("已验证") + " · " + state.expected : tr("Code 待授权")}</p>
-          {state.organization && <p dir="auto">{state.organization}</p>}
           {state.checked > 0 && <p>{tr("检测于")} {new Date(state.checked * 1000).toLocaleString()}</p>}
-          <button disabled={unavailable} onClick={() => run("web")}>claude.ai</button>
-          {enrollmentID ? <button disabled={disabled} onClick={() => run("cancel")}>{tr("取消授权")}</button> :
-            <button className="primary" disabled={unavailable || paused || !canAuthorize} onClick={() => run("login")}>{tr("授权 Code")}</button>}
+          {authorizing ? enrollmentID && <button disabled={disabled} onClick={() => run("cancel")}>{tr("取消授权")}</button> :
+            verified ? <button className="primary" disabled={unavailable || paused || (!terminal && !create)} onClick={() => run("terminal")}>
+              {terminal ? tr("打开 {0}", tr("Claude 终端")) : tr("新建 Claude Code 终端")}
+            </button> :
+            <button className="primary" disabled={unavailable || paused || !canAuthorize} onClick={() => run("login")}>
+              {needsRepair ? tr("重新授权 Code") : tr("授权 Code")}
+            </button>}
           <button disabled={unavailable || !canAuthorize} onClick={() => run("verify")}>{tr("重新核验 Code 身份")}</button>
+          <button disabled={unavailable} onClick={() => run("web")}>claude.ai</button>
+          {verified && <details>
+            <summary>{tr("扩展选项")}</summary>
+            {state.organization && <p dir="auto">Organization ID · {state.organization}</p>}
+            <button disabled={unavailable || paused} onClick={() => run("login")}>{tr("重新授权 Code")}</button>
+          </details>}
         </section>
       </>}
     </>}

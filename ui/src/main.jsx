@@ -1321,7 +1321,7 @@ function App() {
           const view = notificationViewRef.current;
           // Reconnect to an already open authorization after a UI reload.
           if (!loginReturn.current && !view.terminalReturn && view.desktopOpen && view.activeDesktopID) {
-            const current = t.find(item => item.kind === "claude-login" && !item.closed &&
+            const current = t.find(item => item.kind === "claude-login" && (!item.closed || item.background_login) &&
               item.browser_instance_id === view.activeDesktopID);
             if (current) loginReturn.current = {
               id: current.browser_instance_id, session: current.id,
@@ -1433,11 +1433,11 @@ function App() {
         if (live) setConnectionError(e.message);
       } finally {
         polling = false;
-        if (live)
-          timer = setTimeout(
-            poll,
-            refreshTerminals ? 0 : jobRunning ? 1200 : windowVisibleRef.current ? 3000 : 15000,
-          );
+        if (live) {
+          const visible = windowVisibleRef.current;
+          const waitingForLogin = visible && loginReturn.current?.origin === "accounts";
+          timer = setTimeout(poll, refreshTerminals ? 0 : jobRunning || waitingForLogin ? 1200 : visible ? 3000 : 15000);
+        }
       }
     };
     (async () => {
@@ -2530,8 +2530,11 @@ function App() {
                   onConfirm={confirm} onInstall={async () => {
                     await action("/tailscale/install", {});
                   }} /> : currentClient.project_id ? (
-                  <ProjectAccount key={currentClient.connection_id} ready={status.ready} busy={busy || storageRecovery}
+                  <ProjectAccount key={currentClient.connection_id} ready={status.ready} busy={busy || storageRecovery || switching}
                     paused={status.network_paused} onSafety={() => setSafetyOpen(true)}
+                    tabs={terminalTabsScope === layoutScope ? tabs : []} active={active} select={select}
+                    create={status.workspace && terminalTabsScope === layoutScope && liveTerminalCount(tabs) < TERMINAL_LIMIT
+                      ? id => createTerminal(status.workspace, "claude", id, false) : null}
                     login={authorizeAccount} enrollmentID={enrollmentID} cancelLogin={cancelAccountLogin}
                     focus={focusBrowserLink} open={openBrowserPage} refresh={claudeProfiles.load} />
                 ) : <ClaudeAccountsPanel accountBrowsers={status.account_desktops_supported} store={claudeProfiles} tabs={tabs} onConfirm={confirm}

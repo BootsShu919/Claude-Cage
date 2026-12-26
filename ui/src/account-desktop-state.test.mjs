@@ -418,6 +418,10 @@ test("Code authorization returns only after account confirmation or terminal rep
   assert.equal(loginDestination(pending, [], view), "claude-accounts");
   assert.equal(loginDestination(pending, [], { ...view, activeDesktopID: "b" }), "");
   assert.equal(loginDestination(pending, [], { ...view, managementPage: "ssh" }), "");
+  for (const overlay of [{ dialog: {} }, { safetyOpen: true }, { settingsOpen: true }]) {
+    assert.equal(loginDestination(pending, [], { ...view, ...overlay }), null);
+    assert.equal(loginDestination(pending, [], { ...view, ...overlay, desktopOpen: false }), "");
+  }
   const terminal = { ...pending, origin: "terminal" };
   assert.equal(loginDestination(terminal, [{ ...session, background_login: false, login_pending: true }], view), null);
   assert.equal(loginDestination(terminal, [{ id: "login", kind: "claude" }], view), "terminal:login");

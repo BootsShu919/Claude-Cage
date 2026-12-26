@@ -216,8 +216,10 @@ export function loginDestination(pending, sessions, view) {
   const current = sessions.find(item => item.id === pending.session);
   if (current?.kind === "claude-login" &&
       (!current.closed || current.background_login || current.login_pending)) return null;
-  if (!view.desktopOpen || view.settingsOpen || view.managementPage || view.showHome ||
-      view.dialog || view.safetyOpen || view.activeDesktopID !== pending.id) return "";
+  if (!view.desktopOpen || view.managementPage || view.showHome || view.activeDesktopID !== pending.id) return "";
+  // A temporary overlay must not consume the account return. Navigating
+  // away from the original browser still cancels it.
+  if (view.settingsOpen || view.dialog || view.safetyOpen) return pending.origin === "accounts" ? null : "";
   if (pending.request) {
     if (!current || current.closed || current.paused || current.generation !== pending.generation) return "";
     if (current.login_return !== pending.request) return null;

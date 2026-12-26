@@ -17,6 +17,8 @@ const view = { mode: "local", desktop_gateway: true, project_envs: true, project
   server_platform: "windows", connection: { state: "connected" }, instance_id: "one" };
 let revision = 2, created, stopRequest, mail = "", refuse = true, candidate, generation = 0;
 const calls = [];
+const identity = { account_id: account, browser_id: display, mail_opened: 1 };
+const starts = [];
 try {
   await server.listen();
   fixture = await createWorkbench({
@@ -66,12 +68,25 @@ try {
       state.status.ready = state.status.vm_running = state.status.account_desktops_supported = true;
       state.terminals = [{ id: "1234567890abcdef", title: "Hi", kind: "claude", workspace: state.settings.workspace }];
       await page.route("**/api/project-account", route => {
-        if (route.request().method() === "POST") mail = route.request().postDataJSON().email;
-        return route.fulfill({ json: { project_id: view.project_id, expected: view.project_id === rows[0].id ? "alpha@example.org" : view.project_id === rows[1].id ? "beta@example.org" : mail } });
+        if (route.request().method() === "POST") {
+          const body = route.request().postDataJSON();
+          if (body.action === "confirm") identity.confirmed = Date.now();
+          else mail = body.email;
+        }
+        return route.fulfill({ json: { ...identity, project_id: view.project_id, expected: view.project_id === rows[0].id ? "alpha@example.org" : view.project_id === rows[1].id ? "beta@example.org" : mail } });
+      });
+      await page.route("**/api/terminals", route => {
+        if (route.request().method() !== "POST") return route.fallback();
+        const body = route.request().postDataJSON();
+        starts.push(body);
+        const tab = { ...body, id: "test-" + starts.length, title: "Test", browser_instance_id: body.background_login ? display : "" };
+        state.terminals.push(tab);
+        return route.fulfill({ json: tab });
       });
       await page.route("**/api/desktop-instances", route => route.fulfill({ json: {
         supported: true, default_removed: true, accounts: [{ id: account, label: "Claude", number: 1 }],
-        instances: [{ id: display, account_id: account, browser_profile: true, label: "Claude", number: 1, generation: 1 }],
+        instances: [{ id: display, account_id: account, browser_profile: true, running: !!identity.confirmed,
+          browser_only: !!identity.confirmed, label: "Claude", number: 1, generation: 1 }],
       } }));
       await page.route("**/api/desktop-instances/*/browser", route => route.fulfill({ json: { running: false } }));
     },
@@ -130,6 +145,42 @@ try {
   assert.equal(calls.filter(name => name === "suspendView").length,5);
   assert.equal(calls.includes("clipboardSyncRead"),false);
   assert.equal(state.requests.some(r => r.path === "/claude-account-browsers"),false);
+  const panel = page.locator(".project-account");
+  await panel.getByText(/我已登录并核对邮箱/).click();
+  await panel.getByText(/用户已确认邮箱/).waitFor();
+  assert.equal(await panel.locator("form").count(), 0);
+  await button("授权 Code").click();
+  await page.locator("#desktop-pane-" + display).waitFor();
+  assert.deepEqual(starts, [{ kind: "claude-login", background_login: true, claude_account_id: account }]);
+  // The PTY exits before the backend finishes its identity check.
+  state.terminals.at(-1).closed = true;
+  await page.waitForResponse(res => res.url().endsWith("/api/terminals"));
+  await page.locator("#desktop-pane-" + display).waitFor();
+  Object.assign(identity, { bound: true, checked: 100, status: "ready" });
+  state.terminals.pop();
+  await panel.getByRole("status").filter({ hasText: "已验证" }).waitFor();
+  assert.equal(await button("授权 Code").count(), 0);
+  await button("新建 Claude Code 终端").click();
+  const livePane = page.locator('[data-terminal-pane="terminal:test-2"]');
+  await livePane.waitFor();
+  assert.deepEqual(starts[1], { workspace: state.settings.workspace, kind: "claude", claude_account_id: account, auto_handoff: false });
+  await page.locator(".pool-indicator").click();
+  await button("打开 Claude 终端").click();
+  await livePane.waitFor();
+  assert.equal(starts.length, 2);
+  // A login completing under Settings must not interrupt it or lose the return.
+  await page.locator(".pool-indicator").click();
+  await panel.locator("summary").click();
+  await button("重新授权 Code").click();
+  await page.locator("#desktop-pane-" + display).waitFor();
+  await button("设置").click();
+  await page.locator("#settings-back").waitFor();
+  state.terminals.pop();
+  await page.waitForResponse(res => res.url().endsWith("/api/terminals"));
+  await page.waitForResponse(res => res.url().endsWith("/api/terminals"));
+  await page.locator("#settings-back").click();
+  await button("打开 Claude 终端").waitFor();
+  assert.equal(starts.length, 3);
   const beforeLock = state.requests.length;
   state.account.unlocked = false;
   await page.reload();
