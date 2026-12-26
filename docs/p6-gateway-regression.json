@@ -1,0 +1,92 @@
+{
+  "date": "2026-12-25",
+  "platform": "Windows x64",
+  "baseline": "e89fc2ef",
+  "scope": "Temporary executable gateway and two local controllers per round. No VMs, subscriptions or real accounts in switch counts. Each completed round switches 100 times.",
+  "baseline_with_diagnostics": [
+    {
+      "candidate_poll_ms": 80,
+      "rounds": 16,
+      "passed": 14,
+      "failed": 2
+    },
+    {
+      "candidate_poll_ms": 12,
+      "rounds": 12,
+      "passed": 4,
+      "failed": 8
+    }
+  ],
+  "ipv4_dial_retry_only": [
+    {
+      "candidate_poll_ms": 80,
+      "rounds": 20,
+      "passed": 5,
+      "failed": 15
+    },
+    {
+      "candidate_poll_ms": 12,
+      "rounds": 16,
+      "passed": 7,
+      "failed": 9
+    }
+  ],
+  "with_controller_pool": [
+    {
+      "candidate_poll_ms": 80,
+      "rounds": 20,
+      "passed": 20,
+      "failed": 0,
+      "switches": 2000,
+      "stale_rejected": 2000,
+      "round_p95_range_ms": [
+        107.07,
+        130.07
+      ]
+    },
+    {
+      "candidate_poll_ms": 12,
+      "rounds": 20,
+      "passed": 20,
+      "failed": 0,
+      "switches": 2000,
+      "stale_rejected": 2000,
+      "round_p95_range_ms": [
+        37.56,
+        62.41
+      ]
+    }
+  ],
+  "after_upload_cancellation_change": {
+    "candidate_poll_ms": 12,
+    "rounds": 5,
+    "passed": 5,
+    "failed": 0,
+    "switches": 500,
+    "stale_rejected": 500,
+    "round_p95_range_ms": [
+      33.59,
+      40.21
+    ]
+  },
+  "bridge_checks": [
+    "synthetic consent popup contained",
+    "managed input and file routes",
+    "microphone rejected",
+    "pending replies canceled and suspension enforced",
+    "rollback and second suspension",
+    "new document rejects stale A",
+    "A reentry rejects stale A and B",
+    "file references, notification target and IME release"
+  ],
+  "windows_native_input_assertions": 307,
+  "ui_tests_passed": 537,
+  "packaged_trial": {
+    "success": true,
+    "nativeBridgeReady": true,
+    "phase": "completed",
+    "prepareExit": 0,
+    "prepareStatus": "prepared",
+    "sha256": "E5D30CD11E02D11800CE651CA1D1172DA6179CD4A7930BEF46E9FB325D01BFDE"
+  }
+}
