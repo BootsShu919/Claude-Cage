@@ -79,11 +79,10 @@ const seal = "seal.dpapi"
 // Reject references before any QEMU process gets the disk. Accept only a
 // clean v3 image without encryption, snapshots or incompatible features
 // (including an external data file). The inspector checks internal structure.
-func measure(ctx context.Context, f *os.File, id string) (record, error) {
-	var m record
+func standaloneSize(f *os.File) (int64, error) {
 	info, err := f.Stat()
 	if err != nil || info.Size() < 104 || info.Size() > 64<<30 {
-		return m, ErrInvalid
+		return 0, ErrInvalid
 	}
 	var b [104]byte
 	u := binary.BigEndian
@@ -91,9 +90,17 @@ func measure(ctx context.Context, f *os.File, id string) (record, error) {
 		u.Uint64(b[8:]) != 0 || u.Uint32(b[16:]) != 0 || u.Uint64(b[24:]) == 0 ||
 		u.Uint32(b[32:]) != 0 || u.Uint32(b[60:]) != 0 || u.Uint64(b[64:]) != 0 || u.Uint64(b[72:]) != 0 ||
 		u.Uint32(b[100:]) < 104 || int64(u.Uint32(b[100:])) > info.Size() {
-		return m, ErrInvalid
+		return 0, ErrInvalid
 	}
-	m.FileID, m.Size = id, info.Size()
+	return info.Size(), nil
+}
+
+func measure(ctx context.Context, f *os.File, id string) (record, error) {
+	size, err := standaloneSize(f)
+	if err != nil {
+		return record{}, err
+	}
+	m := record{FileID: id, Size: size}
 	hash := sha256.New()
 	reader := io.NewSectionReader(f, 0, m.Size)
 	for left := m.Size; left > 0; {

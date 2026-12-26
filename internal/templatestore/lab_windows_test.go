@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
@@ -81,14 +83,7 @@ with p['tempfile'].TemporaryDirectory(dir=target.parent) as tmp:
 	return err
 }
 
-func TestColdSeal(t *testing.T) {
-	if os.Getenv("CAGE_P72_LAB") != "1" {
-		t.Skip("offline P7 lab only")
-	}
-	root := t.TempDir()
-	if err := host.EnsurePrivateDir(root); err != nil {
-		t.Fatal(err)
-	}
+func labRecipe(t *testing.T) Recipe {
 	var r Recipe
 	r.Arch = "amd64"
 	r.PatchPolicy = "P7-lab-debian13-agent-only"
@@ -105,6 +100,83 @@ func TestColdSeal(t *testing.T) {
 		}
 		r.Builder = sha256.Sum256(append(r.Builder[:], data...))
 	}
+	return r
+}
+
+func TestColdProjectPair(t *testing.T) {
+	if os.Getenv("CAGE_P73_LAB") != "1" {
+		t.Skip("offline P7 lab only")
+	}
+	root, pair := pair(t)
+	r := labRecipe(t)
+	must(t, Publish(t.Context(), root, r, lab{t, false}))
+	accounts, err := os.ReadFile("../cage/guest-setup.sh")
+	must(t, err)
+	var scripts []string
+	for i, p := range pair {
+		host := []string{"p7-a", "p7-b"}[i]
+		user := strings.ReplaceAll(host, "-", "")
+		g, err := guestprofile.Create(p.profile, guestprofile.Options{Hostname: host, Username: user, BrowserUsername: user + "browser"})
+		must(t, err)
+		scripts = append(scripts, g.Linux(strings.ReplaceAll(string(accounts), "\r\n", "\n")))
+		ok, err := Prepare(t.Context(), p.profile, p.dir, r, false)
+		must(t, err)
+		if !ok {
+			t.Fatal("no clone")
+		}
+	}
+	must(t, Use(t.Context(), root, r, func(Verified) error { return nil }))
+	// Both boots must work with no template available to either guest.
+	must(t, os.Rename(filepath.Join(root, "templates-v1"), filepath.Join(root, "offline")))
+	const driver = `
+import json,runpy,sys,tempfile,uuid
+from pathlib import Path
+p=runpy.run_path("p7-template.py")
+disks=dict(zip(("p7-a","p7-b"),map(Path,sys.argv[1:])))
+guests={}
+with tempfile.TemporaryDirectory(dir=p["LAB"]) as d:
+    run=Path(d)
+    for name,account in zip(disks,json.load(sys.stdin)):
+        p["disk"](disks[name])
+        mac="02:"+uuid.uuid4().bytes[:5].hex(":")
+        guests[name]=(str(uuid.uuid4()),mac)
+        p["seed"](run,name,mac,account=account)
+    try:
+        first=p["boot"](run,guests,"first",disks=disks)
+        p["require"](all(x!=y for x,y in zip(*first.values())),"identity collision")
+        again=p["boot"](run,guests,"restart",disks=disks)
+        for name in guests:
+            p["require"](first[name][:4]==again[name][:4] and first[name][4]!=again[name][4],"restart identity")
+            p["disk"](disks[name])
+    except Exception:
+        for log in run.glob("*.log"):
+            print(log.read_text(errors="replace")[-400:])
+        raise
+`
+	cmd := exec.CommandContext(t.Context(), "python", "-B", "-c", driver, pair[0].disk, pair[1].disk)
+	cmd.Dir = "../../scripts"
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	input, _ := json.Marshal(scripts)
+	cmd.Stdin = strings.NewReader(string(input))
+	out, err := cmd.CombinedOutput()
+	t.Logf("%s", out)
+	must(t, err)
+	for _, p := range pair {
+		ok, err := Prepare(t.Context(), p.profile, p.dir, r, true)
+		must(t, err)
+		if !ok {
+			t.Fatal("lost private disk on retry")
+		}
+	}
+}
+
+func TestColdSeal(t *testing.T) {
+	if os.Getenv("CAGE_P72_LAB") != "1" {
+		t.Skip("offline P7 lab only")
+	}
+	root := t.TempDir()
+	must(t, host.EnsurePrivateDir(root))
+	r := labRecipe(t)
 	if err := Publish(t.Context(), root, r, lab{t, true}); !errors.Is(err, forbidden) {
 		t.Fatalf("expected rejection of synthetic npm state: %v", err)
 	}

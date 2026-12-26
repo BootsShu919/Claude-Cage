@@ -74,6 +74,23 @@ func (c Config) ProjectSetupScript() string {
 	return c.checkProjectUser() + c.renderSetup(projectDefaults+guestAccount+"\n"+browserServices())
 }
 
+// CloneChecks runs before private provisioning. A partial or minimal image
+// must not be promoted, even if the installer can repair missing software.
+func (c Config) CloneChecks() string {
+	return c.checkProjectUser() + "test \"$(hostname)\" = " + shellescape.Quote(c.GuestProfile.Hostname) + "\n" + `
+test "$(id -u)" = 1000
+grep -Eq '^[0-9a-f]{32}$' /etc/machine-id
+test -s /etc/ssh/ssh_host_ed25519_key.pub
+test ! -e "$HOME/.local/bin/claude"
+test ! -e "$HOME/.claude"
+test ! -e /etc/claude-code
+if command -v claude >/dev/null; then exit 1; fi
+for tool in python3 node npm gh code-server firefox-esr Xtigervnc zsh; do
+  command -v "$tool" >/dev/null
+done
+`
+}
+
 // Refresh the installer with the host's other service scripts, including
 // after restoring an older private disk. Writing it never runs it.
 func (c Config) ProjectStartScript() string {

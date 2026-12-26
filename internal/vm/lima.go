@@ -573,6 +573,11 @@ func (l *Lima) RotateIdentity(ctx context.Context, name string, next *guestident
 	if err := next.Validate(); err != nil {
 		return nil, false, err
 	}
+	lock, err := lockEdit(ctx, name)
+	if err != nil {
+		return nil, false, err
+	}
+	defer lock.Close()
 	inst, err := l.inspect(ctx, name)
 	if err != nil {
 		return nil, false, err
@@ -600,6 +605,11 @@ func (l *Lima) RotateIdentity(ctx context.Context, name string, next *guestident
 
 // SetGuestHostname updates the boot metadata of an existing stopped instance.
 func (l *Lima) SetGuestHostname(ctx context.Context, name, hostname string) error {
+	lock, err := lockEdit(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	inst, err := l.inspect(ctx, name)
 	if err != nil {
 		return err
@@ -671,9 +681,50 @@ func editLimaConfig(ctx context.Context, inst *limatype.Instance, expression str
 	return nil
 }
 
+// Serialize the whole read/validate/replace cycle, including inspection.
+// Lock a stable sibling: replacing the YAML would drop a lock on the old file.
+func lockEdit(ctx context.Context, name string) (*os.File, error) {
+	dir, err := dirnames.InstanceDir(name)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, ".cage-edit.lock")
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+		return nil, storagepath.ErrProjectBoundary
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for ctx.Err() == nil {
+		ok, err := storagepath.LockFile(f, true)
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		if ok {
+			return f, nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
+	f.Close()
+	return nil, ctx.Err()
+}
+
 // Edit applies s as `limactl edit` does: the same checks, and nothing is
 // written when one fails.
 func (l *Lima) Edit(ctx context.Context, name string, s Settings) error {
+	lock, err := lockEdit(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	inst, err := l.inspect(ctx, name)
 	if err != nil {
 		return err

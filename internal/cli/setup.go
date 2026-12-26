@@ -388,6 +388,7 @@ const ProjectPackages = "node,python,firefox,gh,code-server"
 func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int) int {
 	project := e.cageProfile != "" && storagepath.Managed(e.cageProfile)
 	var privateSetup string
+	var freshProfile *guestprofile.Profile
 	if project {
 		// Never run a leftover setup.sh or a user hook on a managed disk.
 		p, err := guestprofile.Load(e.cageProfile)
@@ -396,6 +397,9 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 			return 1
 		}
 		privateSetup = cage.Config{GuestProfile: p}.ProjectSetupScript()
+		if _, err := os.Lstat(filepath.Join(LimaHome(e.state), vmname.Template)); p.Migration == nil && os.IsNotExist(err) {
+			freshProfile = p
+		}
 		in = install{}
 		in.set(strings.Split(ProjectPackages, ",")...)
 	}
@@ -515,12 +519,26 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 		fmt.Fprintln(e.io.Stdout, "Creating base VM...")
 	}
 	none := []vm.Mount{}
-	if !resume && !windowed(func(w io.Writer) error {
+	seeded := false
+	if (!resume || freshProfile != nil) && !windowed(func(w io.Writer) error {
 		template, err := hostimage.LinuxTemplate(string(e.state))
 		if err != nil {
 			return err
 		}
-		return b.Create(ctx, building, template, vm.Settings{CPUs: cpus, MemoryGiB: memory, DiskGiB: disk, Mounts: &none, NoContainerd: true}, w)
+		if !resume {
+			if err = b.Create(ctx, building, template, vm.Settings{CPUs: cpus, MemoryGiB: memory, DiskGiB: disk, Mounts: &none, NoContainerd: true}, w); err != nil {
+				return err
+			}
+		}
+		if freshProfile == nil || template != "template:debian-13" {
+			return nil
+		}
+		inst, err := b.Get(ctx, building)
+		if err != nil {
+			return err
+		}
+		seeded, err = prepareSeed(ctx, e.cageProfile, inst, resume)
+		return err
 	}) {
 		fmt.Fprintf(e.io.Stderr, "Error: Failed to create base VM. Full log: %s\n", logPath)
 		return 1
@@ -545,11 +563,14 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 
 	// The choices as export lines, then the script, on stdin. Without them it
 	// installs the default set.
-	if !resume {
+	if seeded {
+		fmt.Fprintln(e.io.Stdout, "Using the private copy of the sealed desktop template...")
+		privateSetup = cage.Config{GuestProfile: freshProfile}.CloneChecks() + privateSetup
+	} else if !resume {
 		fmt.Fprintln(e.io.Stdout, "Installing packages inside VM...")
 		fmt.Fprintln(log, "Installing packages inside VM...")
 	}
-	if !windowed(func(w io.Writer) error {
+	if !seeded && !windowed(func(w io.Writer) error {
 		choices, body := in.exports(), agentvm.SetupScript
 		if project {
 			body = cage.CommonGuestPackages(body)

@@ -18,13 +18,19 @@ test ! -e /dev/sda
 test ! -e /dev/vdb
 test -z "$(command -v claude || true)"
 test ! -e /etc/claude-code
+worker=$name
 browser="$name-browser"
-test "$(ls -A /home | LC_ALL=C sort | xargs)" = "$name $browser"
-test "$(id -u "$name")" != "$(id -u "$browser")"
+if [ -f /usr/local/lib/p7-account ]; then
+    worker=${name/-/}
+    browser=${worker}browser
+    runuser -u "$worker" -- bash -eu /usr/local/lib/p7-account
+fi
+test "$(ls -A /home | LC_ALL=C sort | xargs)" = "$worker $browser"
+test "$(id -u "$worker")" != "$(id -u "$browser")"
 test -s /etc/ssh/ssh_host_ed25519_key.pub
 test -s /etc/ssh/ssh_host_ed25519_key
 test -s /etc/machine-id
-for u in "$name" "$browser"; do
+for u in "$worker" "$browser"; do
     test ! -s "/home/$u/.ssh/authorized_keys"
 done
 test "$(cat /var/lib/cloud/data/instance-id)" = "$name"
@@ -46,7 +52,7 @@ else
 fi
 test "$(cat "$marker")" = "$name"
 test "$(runuser -u "$browser" -- cat "$profile/marker")" = "$browser"
-if runuser -u "$name" -- test -r "$profile/marker"; then false; fi
+if runuser -u "$worker" -- test -r "$profile/marker"; then false; fi
 if [ "$name" = p7-a ]; then
     test ! -e "$agent"
     test -x "$agent.disabled"

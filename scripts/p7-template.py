@@ -69,7 +69,7 @@ def clone(template, expected, dst):
     stage.rename(dst)
 
 
-def seed(run, name, mac, audit=None):
+def seed(run, name, mac, audit=None, account=None):
     builder = name == "p7-build"
     script = (HERE / ("p7-build.sh" if builder else "p7-probe.sh")).read_text()
     users = [] if builder else [name, name + "-browser"]
@@ -77,6 +77,13 @@ def seed(run, name, mac, audit=None):
               "ssh_genkeytypes": ["ed25519"], "ssh_deletekeys": True,
               "write_files": [{"path": "/var/lib/cloud/scripts/per-boot/p7.sh",
                                "permissions": "0700", "content": script}]}
+    if account:
+        # P7.3 supplies the rendered account script for this one private disk.
+        worker = name.replace("-", "")
+        config["users"] = [{"name": worker, "lock_passwd": True,
+                            "sudo": "ALL=(ALL) NOPASSWD:ALL"}]
+        config["write_files"].append({"path": "/usr/local/lib/p7-account",
+                                      "permissions": "0755", "content": account})
     network = {"version": 2, "ethernets": {"p7nic": {"match": {"macaddress": mac},
                "set-name": "p7nic", "addresses": ["192.0.2.2/24"], "accept-ra": False}}}
     files = {"user-data": b"#cloud-config\n" + json.dumps(config).encode(),
@@ -100,13 +107,14 @@ def send(proc, action, **args):
     proc.stdin.flush()
 
 
-def boot(run, guests, phase, target=None):
+def boot(run, guests, phase, target=None, disks=None):
     procs, results = {}, {}
     start = time.monotonic()
     try:
         for name, (uid, mac) in guests.items():
             require(space() >= 1400, "host commit reserve too low for another test VM")
             prefix = name + "-" + phase
+            system = str(disks[name] if disks else name + ".qcow2").replace(",", ",,")
             # Each QEMU has a separate single-port internal hub. No host network backend.
             cmd = [BIN / "qemu-system-x86_64.exe", "-name", name, "-uuid", uid,
                    "-machine", "q35,kernel-irqchip=off", "-accel", "whpx", "-cpu", "qemu64",
@@ -114,7 +122,7 @@ def boot(run, guests, phase, target=None):
                    "-no-reboot", "-serial", "file:" + prefix + ".boot", "-serial", "file:" + prefix + ".log",
                    "-qmp", "stdio", "-netdev", "hubport,id=isolated,hubid=0",
                    "-device", "virtio-net-pci,netdev=isolated,mac=" + mac,
-                   "-drive", f"file={name}.qcow2,if=virtio,format=qcow2",
+                   "-drive", f"file={system},if=virtio,format=qcow2",
                    "-drive", f"file={name}.iso,media=cdrom,readonly=on,format=raw"]
             if phase in ("build", "audit"):
                 drive = str(target or "stage.qcow2").replace(",", ",,")

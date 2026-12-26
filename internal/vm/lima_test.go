@@ -393,6 +393,12 @@ func TestLimaEphemeralPorts(t *testing.T) {
 }
 
 func TestCageLimaStartKeepsOnlyExplicitTCPAndUDPForwards(t *testing.T) {
+	// This checks forwarding before the deliberately unconfined mount stops
+	// startup. Host memory pressure should not mask that assertion.
+	physical, commit := host.WindowsAvailableMemory, host.WindowsCommitAvailable
+	t.Cleanup(func() { host.WindowsAvailableMemory, host.WindowsCommitAvailable = physical, commit })
+	host.WindowsAvailableMemory = func() uint64 { return 8 << 30 }
+	host.WindowsCommitAvailable = func() (uint64, bool) { return 8 << 30, true }
 	ctx := t.Context()
 	l := newTestLima(t)
 	mounts := []Mount{{Location: t.TempDir(), Writable: true}}
@@ -807,7 +813,7 @@ func TestLimaDrivers(t *testing.T) {
 	}
 }
 
-// Edits at once each write a whole lima.yaml, and leave nothing behind.
+// Independent edits must all survive and leave no temporary YAML files.
 func TestLimaEditConcurrent(t *testing.T) {
 	ctx := context.Background()
 	l := newTestLima(t)
@@ -820,14 +826,18 @@ func TestLimaEditConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := l.Edit(ctx, "p-12345678", Settings{CPUs: i}); err != nil {
+			s := Settings{CPUs: i}
+			if i == 1 {
+				s = Settings{MemoryGiB: 7}
+			}
+			if err := l.Edit(ctx, "p-12345678", s); err != nil {
 				t.Error(err)
 			}
 		}()
 	}
 	wg.Wait()
 	p, err := l.Get(ctx, "p-12345678")
-	if err != nil || p.Status == Broken {
+	if err != nil || p.Status == Broken || p.Memory != 7<<30 || p.CPUs < 2 {
 		t.Fatalf("after: %v %+v", err, p)
 	}
 	ents, _ := os.ReadDir(p.Dir)
@@ -835,6 +845,48 @@ func TestLimaEditConcurrent(t *testing.T) {
 		if strings.HasSuffix(e.Name(), ".tmp") {
 			t.Errorf("left behind: %s", e.Name())
 		}
+	}
+}
+
+func TestEditLockScope(t *testing.T) {
+	if os.Getenv("CAGE_EDIT_LOCK_CHILD") == "1" {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		if _, err := lockEdit(ctx, "first"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("edit lock not held across processes", err)
+		}
+		return
+	}
+	newTestLima(t)
+	for _, name := range []string{"first", "second"} {
+		if err := os.Mkdir(filepath.Join(os.Getenv("LIMA_HOME"), name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held, err := lockEdit(t.Context(), "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestEditLockScope$")
+	cmd.Env = append(os.Environ(), "CAGE_EDIT_LOCK_CHILD=1")
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "PASS") {
+		t.Fatalf("%v %s", err, out)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	other, err := lockEdit(ctx, "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.Close()
+	wait, stop := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer stop()
+	if f, err := lockEdit(wait, "first"); !errors.Is(err, context.DeadlineExceeded) {
+		if f != nil {
+			f.Close()
+		}
+		t.Fatalf("same-instance edit did not wait: %v", err)
 	}
 }
 
