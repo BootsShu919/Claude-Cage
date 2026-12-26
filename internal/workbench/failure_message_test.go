@@ -115,6 +115,21 @@ func TestExecutionFailureNamesInterruptedTLSHandshake(t *testing.T) {
 	}
 }
 
+func TestExecutionFailureNamesTemplateStage(t *testing.T) {
+	for cause, want := range map[string]string{
+		"公共软件下载失败，请检查项目代理":         "项目代理下载公共软件",
+		"公共软件大小或摘要不匹配":             "未通过完整性校验",
+		"公共模板离线步骤失败 (audit.sh:41)": "离线构建或审计未通过",
+		"公共模板未通过封存或完整性检查":          "未通过完整性校验",
+	} {
+		output := "Error: 公共软件 private-name: " + cause + "\nError: Failed to create base VM. Full log: [home path]"
+		message := executionFailure("启动环境", errors.New("exit status 1"), output).Error()
+		if !strings.Contains(message, want) || strings.Contains(message, "private-name") {
+			t.Fatal(message)
+		}
+	}
+}
+
 func TestExecutionFailureNamesInterruptedPackageInstallation(t *testing.T) {
 	output := "Debian mirror unavailable; using the next source: [url]\nE: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem.\n"
 	message := executionFailure("启动环境", errors.New("exit status 100"), output).Error()

@@ -121,6 +121,17 @@ func (b *Builder) run(ctx context.Context, phase, target, audit string) ([]byte,
 			}
 			data := read()
 			if err != nil || !bytes.HasSuffix(bytes.TrimSpace(data), []byte("\nCOMPLETE")) {
+				// Report only numeric script locations. The temporary serial
+				// log can include paths or data from an untrusted target.
+				for line := range strings.SplitSeq(string(data), "\n") {
+					var n int
+					if _, e := fmt.Sscanf(line, "offline audit failed at line %d", &n); e == nil {
+						return nil, fmt.Errorf("公共模板离线步骤失败 (audit.sh:%d)", n)
+					}
+					if _, e := fmt.Sscanf(line, "FAIL %d", &n); e == nil {
+						return nil, fmt.Errorf("公共模板离线步骤失败 (%s guest.sh:%d)", phase, n)
+					}
+				}
 				return nil, fmt.Errorf("公共模板离线步骤失败 (%s)", phase)
 			}
 			return data, nil

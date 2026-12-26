@@ -28,6 +28,9 @@ func executionFailure(action string, err error, output string) error {
 		patterns     []string
 		reason, next string
 	}{
+		{[]string{"公共软件大小或摘要不匹配", "公共模板未通过封存或完整性检查"}, "公共模板或下载文件未通过完整性校验", "安装已停止。请保留现有项目和模板，导出诊断包排查。"},
+		{[]string{"公共软件下载失败"}, "未能通过项目代理下载公共软件", "请检查项目代理和下载源是否可用，再重试安装。"},
+		{[]string{"公共模板离线步骤失败"}, "公共模板离线构建或审计未通过", "本次模板未发布。请在操作详情中查看失败阶段，保留现有项目。"},
 		{[]string{strings.ToLower(host.HypervisorLaunchOff)}, "Windows 虚拟机监控程序没有随系统启动（hypervisorlaunchtype 为 Off）", "请由管理员在终端运行 bcdedit /set hypervisorlaunchtype auto，重启电脑后再继续。修改后在重启前仍不会生效；Cage 不会修改启动设置。"},
 		{[]string{strings.ToLower(host.HypervisorLaunchUnchecked)}, "Windows 虚拟机监控程序没有运行，未能确认本次启动的 hypervisorlaunchtype", "请在管理员终端运行只读命令 bcdedit /enum 查看当前启动项的 hypervisorlaunchtype；为 Off 时改为 Auto 并重启电脑。同时确认固件已开启 CPU 虚拟化、已启用 Windows Hypervisor Platform。"},
 		{[]string{strings.ToLower(host.HypervisorPlatformMissing), strings.ToLower(host.HypervisorNotReady)}, "Windows 虚拟化尚未就绪", "请在“启用或关闭 Windows 功能”中启用 Windows Hypervisor Platform（Windows 虚拟机监控程序平台），确认固件已开启 CPU 虚拟化，重启电脑后再继续。"},

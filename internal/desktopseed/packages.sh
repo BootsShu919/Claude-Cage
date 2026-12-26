@@ -9,7 +9,9 @@ mkdir /tmp/lists
 apt=(apt-get -o Dpkg::Use-Pty=0 -o Dir::Etc::sourcelist=/tmp/public.list -o Dir::Etc::sourceparts=- -o Dir::State::lists=/tmp/lists
     -o Acquire::Languages=none -o Acquire::By-Hash=no -o Acquire::Check-Valid-Until=true -o Acquire::ForceHash=sha256)
 "${apt[@]}" update --error-on=any
-packages=(git curl jq zsh wget build-essential pkgconf patch ripgrep fd-find htop unzip zip ca-certificates sshfs
+# Satisfy Lima and Cage's APT bootstrap before the first project boot.
+packages=(rsync apt libapt-pkg7.0 apt-utils
+    git curl jq zsh wget build-essential pkgconf patch ripgrep fd-find htop unzip zip ca-certificates sshfs
     libssl-dev libreadline-dev zlib1g-dev libyaml-dev libffi-dev python3 python3-pip python3-venv python3-dev
     nodejs firefox-esr fonts-liberation fonts-dejavu-core xvfb xauth
     locales tzdata iproute2 iptables tigervnc-standalone-server openbox xdg-utils x11-xserver-utils tigervnc-tools
@@ -22,4 +24,5 @@ if [[ $1 == resolve ]]; then
     exit
 fi
 "${apt[@]}" -qq >/tmp/install.log || { tail /tmp/install.log; exit 1; }
+dpkg --compare-versions "$(dpkg-query -W -f='${Version}' apt)" ge 3.0.4
 bash /payload/common.sh

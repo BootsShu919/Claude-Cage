@@ -132,18 +132,34 @@ func fetch(ctx context.Context, c *http.Client, dst string, a asset) error {
 	return nil
 }
 
+func checkRedirect(r *http.Request, via []*http.Request) error {
+	if len(via) > 0 && len(via) <= 3 && r.URL.Scheme == "https" && r.URL.User == nil {
+		from, to := via[0].URL, r.URL
+		switch from.Host {
+		case "cloud.debian.org":
+			// The pinned Debian cloud image is served by a mirror via HTTP 302.
+			// Keep the exact image path and digest, without admitting other URLs.
+			if (to.Host == from.Host || to.Host == "gemmei.ftp.acc.umu.se") && to.EscapedPath() == from.EscapedPath() && to.RawQuery == from.RawQuery {
+				return nil
+			}
+		case "github.com":
+			if to.Host == from.Host || to.Host == "release-assets.githubusercontent.com" {
+				return nil
+			}
+		default:
+			if to.Host == from.Host {
+				return nil
+			}
+		}
+	}
+	return errors.New("unexpected redirect")
+}
+
 func (b *Builder) download(ctx context.Context, tr http.RoundTripper, files []asset) error {
 	if tr == nil {
 		return errors.New("missing download transport")
 	}
-	c := &http.Client{Transport: tr, Timeout: 10 * time.Minute, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		// Only GitHub release assets need a cross-origin redirect.
-		if len(via) > 3 || r.URL.Scheme != "https" || r.URL.User != nil ||
-			(r.URL.Host != via[0].URL.Host && !(via[0].URL.Host == "github.com" && r.URL.Host == "release-assets.githubusercontent.com")) {
-			return errors.New("unexpected redirect")
-		}
-		return nil
-	}}
+	c := &http.Client{Transport: tr, Timeout: 10 * time.Minute, CheckRedirect: checkRedirect}
 	var mu sync.Mutex
 	count := 0
 	g, work := errgroup.WithContext(ctx)

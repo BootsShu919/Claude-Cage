@@ -11,6 +11,30 @@ import (
 
 type response string
 
+func TestReleaseRedirects(t *testing.T) {
+	req := func(url string) *http.Request {
+		r, err := http.NewRequest("GET", url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	const image = "/images/cloud/trixie/pinned.qcow2"
+	source := req("https://cloud.debian.org" + image)
+	mirror := req("https://gemmei.ftp.acc.umu.se" + image)
+	if checkRedirect(mirror, []*http.Request{source}) != nil || checkRedirect(req("https://release-assets.githubusercontent.com/file?sig=1"), []*http.Request{req("https://github.com/download")}) != nil {
+		t.Fatal("release redirect blocked")
+	}
+	for _, bad := range []string{"http://gemmei.ftp.acc.umu.se" + image, mirror.URL.String() + "?url=other", mirror.URL.String() + ".other", "https://user@gemmei.ftp.acc.umu.se" + image, "https://gemmei.ftp.acc.umu.se.example.net" + image, "https://gemmei.ftp.acc.umu.se:8080" + image, "https://127.0.0.1" + image} {
+		if checkRedirect(req(bad), []*http.Request{source}) == nil {
+			t.Fatal("unexpected redirect", bad)
+		}
+	}
+	if checkRedirect(mirror, []*http.Request{req("https://deb.debian.org" + image)}) == nil || checkRedirect(mirror, []*http.Request{source, source, source, source}) == nil {
+		t.Fatal("invalid origin or excessive redirects")
+	}
+}
+
 func (s response) RoundTrip(*http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(s)))}, nil
 }
