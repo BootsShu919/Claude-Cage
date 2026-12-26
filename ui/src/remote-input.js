@@ -583,22 +583,22 @@ export function installRemoteInput(
   };
   // Wait for earlier display input before accepting one new RFB text event.
   // Never fall back to a previously observed guest clipboard.
-  const copyProjectText = () => {
+  const copyProjectText = (readText) => {
     cancelCopy();
     const context = copyContext = crypto.randomUUID();
-    const valid = () => !disposed && copyContext === context && projectCopy() && focused() &&
+    const valid = () => !disposed && copyContext === context && projectCopy() && (readText ? isActive() : focused()) &&
       document.visibilityState !== "hidden" && (nativeOwned || document.hasFocus());
     const fail = () => {
-      if (valid()) say("未复制，请重新选中文字后按 Ctrl+C。");
+      if (valid()) say(readText ? "未读取到纯文本，请先在项目浏览器中复制文字。" : "未复制，请重新选中文字后按 Ctrl+C。");
       if (copyContext === context) cancelCopy();
     };
     if (!valid()) return;
     const revision = native("clipboardRevision").catch(() => undefined);
-    copyTimer = setTimeout(fail, 2000);
+    copyTimer = setTimeout(fail, readText ? 5000 : 2000);
     return transport.runKeyAction(async sendKey => {
       const expected = await revision;
       if (!valid() || !Number.isInteger(expected)) return fail();
-      projectSelection = async text => {
+      const write = async text => {
         if (!valid() || typeof text !== "string" || !text || text.includes("\0") ||
             new TextEncoder().encode(text).length > 2 * 1024 * 1024) return fail();
         clearTimeout(copyTimer);
@@ -606,6 +606,10 @@ export function installRemoteInput(
         if (valid()) say(result?.superseded ? "本机剪贴板已更新，请重新复制。" : "已复制到本机");
         if (copyContext === context) cancelCopy();
       };
+      // A page's own Copy button has already updated the guest clipboard.
+      // Only read it on an explicit request, without sending another Ctrl+C.
+      if (readText) return write((await readText()).text);
+      projectSelection = write;
       for (const args of shortcutKeys("c")) sendKey(...args);
     }).catch(fail);
   };
@@ -1034,6 +1038,7 @@ export function installRemoteInput(
   });
   return {
     copy,
+    copyProjectClipboard: projectCopy ? copyProjectText : undefined,
     cancelCopy,
     receiveCopy,
     readAndPaste,

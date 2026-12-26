@@ -11,6 +11,15 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
+func TestManagedProjectCopyRoute(t *testing.T) {
+	const path = "/api/desktop-instances/0123456789abcdef01234567/"
+	if !managedAPI("POST", path+"copy-text") || managedAPI("GET", path+"copy-text") ||
+		managedAPI("POST", path+"clipboard") || managedAPI("POST", path+"files") ||
+		managedAPI("POST", "/api/desktop-instances/default/copy-text") {
+		t.Fatal("unexpected managed browser clipboard access")
+	}
+}
+
 func TestManagedProjectRejectsSecondGrantBeforeSSH(t *testing.T) {
 	parent := "/tmp"
 	if runtime.GOOS == "windows" {

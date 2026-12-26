@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
@@ -61,7 +62,8 @@ func (s *Server) accountNetworksSupported() bool { return false }
 func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 	id, action := r.PathValue("id"), r.PathValue("action")
 	browser := action == "browser" || action == "browser-new" || action == "browser-claude" || action == "browser-resume"
-	if !validClaudeID(id) || !(r.Method == "GET" && (action == "vnc" || action == "vnc-credentials" || action == "clipboard" || action == "input") || r.Method == "POST" && (action == "start" || action == "stop" || action == "resize" || browser)) {
+	copyText := action == "copy-text" && s.managedProject() && s.hasTrustedView(r)
+	if !validClaudeID(id) || !(r.Method == "GET" && (action == "vnc" || action == "vnc-credentials" || action == "clipboard" || action == "input") || r.Method == "POST" && (action == "start" || action == "stop" || action == "resize" || browser || copyText)) {
 		http.NotFound(w, r)
 		return
 	}
@@ -128,6 +130,30 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 	}
 	run := "/run/desktop-" + id
 	switch action {
+	case "copy-text":
+		// Query only this display's CLIPBOARD, never PRIMARY (mouse selection)
+		// or the shared clipboard stream. No history or file conversion.
+		w.Header().Set("Cache-Control", "no-store")
+		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		defer cancel()
+		prelude, enter := accountDisplay(id)
+		const limit = 2 << 20
+		text, _, err := s.guestSharedInput(ctx, "set -e\n"+prelude+enter+` /usr/bin/timeout 3 /usr/bin/python3 -I - <<'PY'
+import gi,sys
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk,Gdk
+clip = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+data = clip.wait_for_contents(Gdk.Atom.intern("UTF8_STRING", False))
+if data and 0 < data.get_length() <= 2097152:
+    sys.stdout.buffer.write(data.get_data())
+PY
+`, nil, limit)
+		if err != nil || len(text) == 0 || len(text) > limit || !utf8.Valid(text) || bytes.IndexByte(text, 0) >= 0 {
+			http.Error(w, "未读取到纯文本，请先在项目浏览器复制不超过 2 MiB 的文字。", http.StatusConflict)
+			return
+		}
+		jsonReply(w, map[string]string{"text": string(text)})
+		return
 	case "input":
 		// The private HOME is chosen from the authorized instance, never from
 		// input text. Its IBus socket is outside the service's private /tmp.
@@ -299,7 +325,7 @@ func accountDesktopCredentials(b []byte) (map[string]any, bool) {
 // A rootless container may not be able to re-enter its own namespaces.
 // With PrivateTmp the abstract X socket is still reachable on a shared
 // network. Never infer reachability from a display number across networks.
-func accountDesktopResizeScript(id string, wid, hei int, scale string) string {
+func accountDisplay(id string) (string, string) {
 	run := "/run/desktop-" + id
 	prelude := `pid=$(systemctl show --property=MainPID --value desktop-` + id + `.service)
 test "${pid:-0}" -gt 1
@@ -315,8 +341,12 @@ on_display() {
   fi
 }
 `
-	enter := `on_display /usr/bin/env DISPLAY=":$display" XAUTHORITY=` + run + `/Xauthority /bin/bash -se`
-	return displayResizeScript(run, prelude, "", enter, wid, hei, scale)
+	return prelude, `on_display /usr/bin/env DISPLAY=":$display" XAUTHORITY=` + run + `/Xauthority`
+}
+
+func accountDesktopResizeScript(id string, wid, hei int, scale string) string {
+	prelude, enter := accountDisplay(id)
+	return displayResizeScript("/run/desktop-"+id, prelude, "", enter+" /bin/bash -se", wid, hei, scale)
 }
 
 func (s *Server) changeAccountDesktop(parent context.Context, instance string, account claudeAccount, action string) error {

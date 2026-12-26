@@ -2857,6 +2857,11 @@ function App() {
           <footer className="status-bar">
             {managed && <ProjectIndicator context={currentClient} revision={status.desktop_catalog_revision}
               onClick={() => setManagementPage("claude-accounts")} />}
+            {managed && window.chrome?.webview && viewingAccountDesktop && !managementPage && !settingsOpen && !storageRecovery &&
+              <button type="button" title={tr("写入剪贴板")}
+                onClick={() => {
+                  if (!accountDesktopControl.current?.copyProjectClipboard?.()) notify(tr("未连接"));
+                }}>{tr("复制")} → Windows</button>}
             {returnTab && desktopOpen && !managementPage && !settingsOpen && <span>
               <button type="button" onClick={() => returnToTerminal(returnTab)}>{tr("返回原终端")}</button>
             </span>}

@@ -1252,6 +1252,24 @@ function projectDisplay(current = () => true, options = {}) {
   };
   return { ...f, requests, emit };
 }
+test("project export reads once on click without sending Ctrl+C or following page changes", async () => {
+  let current = true;
+  const f = projectDisplay(() => current);
+  try {
+    f.doc.activeElement = f.local;
+    f.emit("before");
+    await f.controller.copyProjectClipboard(async () => ({ text: "网页\n🙂" }));
+    f.emit("after");
+    await f.controller.copyProjectClipboard(async () => ({ text: "a\0b" }));
+    await f.controller.copyProjectClipboard(async () => {
+      current = false;
+      return { text: "stale" };
+    });
+    assert.deepEqual(f.keys, []);
+    assert.deepEqual(f.requests, [{action: "clipboardWrite", text: "网页\n🙂", revision: 42}]);
+    assert.equal(f.reads(), 0);
+  } finally { f.controller.dispose(); }
+});
 test("project Ctrl+C accepts one fresh Unicode text after the input fence, never syncs", async () => {
   const f = projectDisplay();
   try {

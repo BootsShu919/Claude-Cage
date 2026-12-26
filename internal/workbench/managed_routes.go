@@ -66,7 +66,7 @@ func managedAPI(method, path string) bool {
 		switch action {
 		case "vnc", "vnc-credentials", "input":
 			return method == http.MethodGet
-		case "browser", "browser-new", "browser-claude", "browser-resume", "resize", "stop":
+		case "browser", "browser-new", "browser-claude", "browser-resume", "resize", "stop", "copy-text":
 			return method == http.MethodPost
 		}
 		return false

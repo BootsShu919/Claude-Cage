@@ -644,11 +644,12 @@ export function DesktopPane({
     if (background) return;
     onControl(account.id, {
       focus: () => rfb.current?.focus(),
+      copyProjectClipboard: () => input.current?.copyProjectClipboard?.(() => api(instancePath + "/copy-text", {})),
       edit: (action) => (input.current?.focused() ? input.current.edit(action) : false),
       pasteText: (text) => Boolean(input.current?.paste(text)),
     });
     return () => onControl(account.id, null);
-  }, [account.id, onControl, background]);
+  }, [account.id, onControl, background, instancePath]);
   useEffect(() => {
     if (!streamWanted) { setConnected(false); return; }
     const container = box.current;
@@ -1008,6 +1009,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
   useImperativeHandle(
     ref,
     () => ({
+      copyProjectClipboard: () => controls.current.get(activePaneID)?.copyProjectClipboard?.(),
       edit: (action) => {
         const target = activePaneID === "default" ? defaultControl?.current : controls.current.get(activePaneID);
         return target?.edit(action) || false;
