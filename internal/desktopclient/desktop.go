@@ -13,10 +13,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
 )
 
 // Launcher shares the authenticated startup and update protocol. Only the full
@@ -96,6 +99,42 @@ func controllerRequestBudget(path string) time.Duration {
 }
 
 func OpenController(profile string) (*Controller, error) {
+	return openController(profile, nil)
+}
+
+// ControllerPool belongs to a single managed project in the desktop gateway.
+// Only the TCP transport survives between probes. Each open revalidates the
+// private record and gets its own HTTP client, cookie jar and view state.
+type ControllerPool struct {
+	mu        sync.Mutex
+	profile   string
+	record    ControlFile
+	transport *http.Transport
+}
+
+func (p *ControllerPool) Open(profile string) (*Controller, error) {
+	return openController(profile, p)
+}
+
+func (p *ControllerPool) forOwner(profile string, record ControlFile) http.RoundTripper {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.transport == nil || p.profile != profile || p.record != record {
+		if p.transport != nil {
+			p.transport.CloseIdleConnections()
+		}
+		p.profile, p.record = profile, record
+		p.transport = &http.Transport{
+			DialContext:         remotehost.LocalControllerDialer(strconv.Itoa(record.Port)),
+			IdleConnTimeout:     30 * time.Second,
+			MaxIdleConnsPerHost: 4,
+		}
+	}
+	// Controller.Close must not shut down the pool of another live probe.
+	return struct{ http.RoundTripper }{p.transport}
+}
+
+func openController(profile string, pool *ControllerPool) (*Controller, error) {
 	path := filepath.Join(profile, "control.json")
 	if err := host.CheckPrivateFile(path); err != nil {
 		if os.IsNotExist(err) || controlRecordBusy(err) {
@@ -115,7 +154,13 @@ func OpenController(profile string) (*Controller, error) {
 		return nil, errors.New("后台记录无效，请保留现有环境并检查私有配置。")
 	}
 	jar, _ := cookiejar.New(nil)
-	c := &Controller{Profile: profile, Record: record, Origin: fmt.Sprintf("http://localhost:%d", record.Port), HTTP: &http.Client{Timeout: controllerRequestTimeout, Jar: jar, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}}
+	var transport http.RoundTripper
+	if pool != nil {
+		transport = pool.forOwner(profile, record)
+	} else {
+		transport = &http.Transport{DialContext: remotehost.LocalControllerDialer(strconv.Itoa(record.Port))}
+	}
+	c := &Controller{Profile: profile, Record: record, Origin: fmt.Sprintf("http://localhost:%d", record.Port), HTTP: &http.Client{Timeout: controllerRequestTimeout, Jar: jar, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}}
 	return c, nil
 }
 

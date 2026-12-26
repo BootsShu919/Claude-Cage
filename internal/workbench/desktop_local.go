@@ -22,10 +22,18 @@ import (
 type desktopLocal struct {
 	config, profile, executable string
 	managed                     bool
+	controllers                 desktopclient.ControllerPool
 	probe                       sync.Mutex
 	adoptIdleStandalone         bool
 	mu                          sync.Mutex
 	ownedLaunch                 string
+}
+
+func (d *desktopLocal) openController() (*desktopclient.Controller, error) {
+	if d.managed {
+		return d.controllers.Open(d.profile)
+	}
+	return desktopclient.OpenController(d.profile)
 }
 
 func NewDesktopLocalController(configPath, fullExecutable string) DesktopLocalController {
@@ -122,7 +130,7 @@ func (d *desktopLocal) Status(ctx context.Context) (DesktopLocalStatus, error) {
 	if free || lockErr != nil {
 		return d.offlineStatus(ctx, available), nil
 	}
-	c, err := desktopclient.OpenController(d.profile)
+	c, err := d.openController()
 	if errors.Is(err, desktopclient.ErrControllerUnavailable) {
 		return d.offlineStatus(ctx, available), nil
 	}
@@ -259,7 +267,7 @@ func (d *desktopLocal) Connect(ctx context.Context) (_ *remotehost.Session, retu
 		c.Close()
 	}
 	for {
-		c, err := desktopclient.OpenController(d.profile)
+		c, err := d.openController()
 		if err == nil {
 			view, probeErr := localControl(c, bootstrap, "status", desktopLocalRequest{})
 			if probeErr == nil {
@@ -334,7 +342,7 @@ func (d *desktopLocal) releaseStaleSession(ctx context.Context, expected Desktop
 	if currentSession == "" {
 		return false, nil
 	}
-	c, err := desktopclient.OpenController(d.profile)
+	c, err := d.openController()
 	if errors.Is(err, desktopclient.ErrControllerUnavailable) {
 		return true, nil
 	}

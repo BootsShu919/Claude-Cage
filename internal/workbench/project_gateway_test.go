@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,6 +32,130 @@ func (p *gatewayPool) Controller(id string) (dc.DesktopLocalController, error) {
 }
 func (p *gatewayPool) Update(string, string, bool, uint64) error {
 	return errors.New("unexpected write")
+}
+
+// The managed file bridge is normally denied before any bytes flow. Exercise
+// the gateway itself with two synthetic streaming endpoints, including an
+// upload that has sent only its first chunk when the view changes.
+func TestProjectGatewayInterruptTransfers(t *testing.T) {
+	for _, method := range []string{"POST", "GET"} {
+		t.Run(method, func(t *testing.T) {
+			s, _ := gatewayFixture(t)
+			d := s.remote.Desktop
+			const a, b = "aaaaaaaaaaaa", "bbbbbbbbbbbb"
+			pool := &gatewayPool{Catalog: sp.Catalog{Revision: 1, Projects: []sp.Project{{ID: a, Name: "A"}, {ID: b, Name: "B"}}}, locals: map[string]*gatewayLocalFixture{}}
+			d.Projects = pool
+			started, stopped := make(chan struct{}), make(chan struct{})
+			var foreign atomic.Int32
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			for _, id := range []string{a, b} {
+				f := &gatewayLocalFixture{status: DesktopLocalStatus{Known: true, Available: true, ServiceRunning: true, Locked: true, ControllerID: id}}
+				pool.locals[id] = f
+				f.endpoint = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/api/account/suspend" {
+						return
+					}
+					if id != a {
+						foreign.Add(1)
+						return
+					}
+					if method == "GET" {
+						w.Header().Set("Content-Type", "application/octet-stream")
+						_, _ = io.WriteString(w, "first")
+						w.(http.Flusher).Flush()
+						close(started)
+						select {
+						case <-r.Context().Done():
+							close(stopped)
+						case <-ctx.Done():
+						}
+						return
+					}
+					var buf [5]byte
+					if _, err := io.ReadFull(r.Body, buf[:]); err != nil || string(buf[:]) != "first" {
+						t.Error("missing initial upload chunk")
+						return
+					}
+					close(started)
+					if n, err := r.Body.Read(buf[:]); n == 0 && err != nil && err != io.EOF {
+						close(stopped)
+					}
+				}))
+				t.Cleanup(f.endpoint.Close)
+			}
+			selectProject := func(id string) string {
+				t.Helper()
+				gen := d.Context().ConnectionID
+				c, err := d.Prepare(dc.SwitchRequest{Mode: "local", ConnectionID: gen, ProjectID: id, Revision: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				candidateState(t, d, "connected")
+				if err := d.Commit(ctx, dc.SwitchRequest{ConnectionID: gen, CandidateID: c.ID}); err != nil {
+					t.Fatal(err)
+				}
+				return d.Context().ConnectionID
+			}
+			old := selectProject(a)
+			done := make(chan struct{}, 2)
+			handler := s.handler()
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer func() { done <- struct{}{} }()
+				handler.ServeHTTP(w, r)
+			}))
+			t.Cleanup(gateway.Close)
+			var body io.Reader
+			if method == "POST" {
+				reader, writer := io.Pipe()
+				defer writer.Close()
+				body = reader
+				go func() { _, _ = io.WriteString(writer, "first") }()
+			}
+			request := func(body io.Reader) int {
+				r, err := http.NewRequestWithContext(ctx, method, gateway.URL+"/api/fixture-transfer", body)
+				if err != nil {
+					return 0
+				}
+				r.Host = strings.TrimPrefix(s.origin, "http://")
+				r.Header.Set("Origin", s.origin)
+				r.Header.Set("Content-Type", "application/octet-stream")
+				r.Header.Set(dc.ConnectionHeader, old)
+				r.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
+				r.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: dc.TrustedViewProof(s.token)})
+				resp, err := gateway.Client().Do(r)
+				if err != nil {
+					return 0
+				}
+				defer resp.Body.Close()
+				_, _ = io.Copy(io.Discard, resp.Body)
+				return resp.StatusCode
+			}
+			clientDone := make(chan int, 1)
+			go func() { clientDone <- request(body) }()
+			select {
+			case <-started:
+			case code := <-clientDone:
+				t.Fatalf("early response %d", code)
+			case <-ctx.Done():
+				t.Fatal("no first chunk")
+			}
+			selectProject(b)
+			select {
+			case <-stopped:
+			case <-ctx.Done():
+				t.Fatal("A stream remained open")
+			}
+			select {
+			case <-done:
+			case <-ctx.Done():
+				t.Fatal("gateway did not finish")
+			}
+			if request(nil) != 409 || foreign.Load() != 0 {
+				t.Fatal("transfer crossed into B")
+			}
+		})
+	}
 }
 
 func TestProjectGatewayBackgroundJob(t *testing.T) {

@@ -2,6 +2,7 @@ package remotehost
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -11,6 +12,56 @@ import (
 	"testing"
 	"time"
 )
+
+func TestLocalControllerDialer(t *testing.T) {
+	collision := &net.OpError{Op: "dial", Net: "tcp", Err: addressInUse}
+	tests := []struct {
+		name     string
+		first    error
+		cancel   bool
+		attempts int
+		want     error
+	}{
+		{"source port collision", collision, false, 2, nil},
+		{"persistent collision", collision, false, 3, addressInUse},
+		{"canceled", collision, true, 1, context.Canceled},
+		{"controller gone", connectionRefused, false, 1, connectionRefused},
+		{"deadline", context.DeadlineExceeded, false, 1, context.DeadlineExceeded},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			a, b := net.Pipe()
+			defer a.Close()
+			defer b.Close()
+			calls := 0
+			dial := localDialer("12345", func(_ context.Context, network, address string) (net.Conn, error) {
+				calls++
+				if network != "tcp4" || address != "127.0.0.1:12345" {
+					t.Fatal("wrong controller endpoint")
+				}
+				if tc.cancel {
+					cancel()
+				}
+				if calls > 1 && tc.want == nil {
+					return a, nil
+				}
+				return nil, tc.first
+			})
+			if _, err := dial(ctx, "tcp", "localhost:12346"); err == nil || calls != 0 {
+				t.Fatal("unexpected port accepted")
+			}
+			if _, err := dial(ctx, "tcp6", "localhost:12345"); err == nil || calls != 0 {
+				t.Fatal("unexpected network accepted")
+			}
+			conn, err := dial(ctx, "tcp", "localhost:12345")
+			if calls != tc.attempts || !errors.Is(err, tc.want) || (tc.want == nil && conn != a) {
+				t.Fatalf("attempts=%d error=%v", calls, err)
+			}
+		})
+	}
+}
 
 func TestLocalSessionMarksRefusedControllerLostButAllowsRequestCancellation(t *testing.T) {
 	l, err := net.Listen("tcp4", "127.0.0.1:0")

@@ -110,7 +110,7 @@ func (d *desktopLocal) VerifySession(ctx context.Context, s *remotehost.Session)
 	if !ok {
 		return false
 	}
-	c, err := desktopclient.OpenController(d.profile)
+	c, err := d.openController()
 	if err != nil {
 		return false
 	}

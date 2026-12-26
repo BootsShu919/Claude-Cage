@@ -58,7 +58,11 @@ func TestProjectGatewayExecutable(t *testing.T) {
 		t.Fatal(err)
 	}
 	var soak time.Duration
+	poll := 80 * time.Millisecond
 	if s := os.Getenv("CAGE_P6_SOAK"); s != "" {
+		if os.Getenv("CAGE_P6_FAST_POLL") == "1" {
+			poll = 12 * time.Millisecond
+		}
 		soak, err = time.ParseDuration(s)
 		if err != nil || soak < 0 || soak > 24*time.Hour {
 			t.Fatal("invalid soak duration")
@@ -200,7 +204,7 @@ func TestProjectGatewayExecutable(t *testing.T) {
 			if st.State != "connecting" {
 				t.Fatal(st.Message)
 			}
-			time.Sleep(80 * time.Millisecond)
+			time.Sleep(poll)
 		}
 		action := "commit"
 		if discard {

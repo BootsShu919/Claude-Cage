@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/desktop"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
@@ -364,8 +365,27 @@ func (s *Endpoint) RouteRemote(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	ctx, cancel := context.WithCancel(r.Context())
-	stop := context.AfterFunc(session.Context, cancel)
-	defer func() { stop(); cancel() }()
+	// Canceling the outgoing request does not wake an upload goroutine
+	// blocked reading the next chunk from the old desktop. Interrupt the
+	// inbound read too, and never touch w after ServeHTTP returns.
+	if body := r.Body; body != nil && body != http.NoBody && r.ContentLength != 0 {
+		done := make(chan struct{})
+		stop := context.AfterFunc(session.Context, func() {
+			defer close(done)
+			cancel()
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+			_ = body.Close()
+		})
+		defer func() {
+			if !stop() {
+				<-done
+			}
+			cancel()
+		}()
+	} else {
+		stop := context.AfterFunc(session.Context, cancel)
+		defer func() { stop(); cancel() }()
+	}
 	proxy := &httputil.ReverseProxy{
 		Transport:     session.Transport,
 		FlushInterval: -1,
