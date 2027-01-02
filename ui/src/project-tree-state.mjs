@@ -5,6 +5,25 @@ export function projectStatus(row) {
   return "已停止";
 }
 
+// A common reference size, not a project setting or the automatic default.
+// Never read another project's configuration to estimate host capacity.
+export const referenceGuestMiB = 2560;
+
+export function projectCapacity(rows, budget) {
+  let running = 0, unknown = false, pending = false;
+  for (const row of rows) {
+    if (row.archived) continue;
+    if (!row.known || typeof row.running !== "boolean") unknown = true;
+    else if (row.running) running++;
+    else if (row.job_running) pending = true;
+  }
+  const { remaining_memory_mib: remaining, overhead_mib: overhead } = budget;
+  const available = Number.isSafeInteger(remaining) && remaining >= 0 ? remaining : null;
+  const additional = !unknown && !pending && available !== null && Number.isSafeInteger(overhead) && overhead > 0
+    ? Math.floor(available / (referenceGuestMiB + overhead)) : null;
+  return { running, unknown, pending, available, additional };
+}
+
 export function projectPowerAction(row) {
   if (!row?.known || typeof row.running !== "boolean" || row.archived || row.busy || row.job_running) return "";
   if (row.running) return row.service_running && row.controller_id ? "stop" : "";

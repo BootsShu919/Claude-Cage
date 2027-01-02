@@ -212,7 +212,8 @@ function Environment({ context, refresh, changing, children }) {
   const [decision, setDecision] = useState(null);
   const [localLocked, setLocalLocked] = useState(false);
   const [localStatus, setLocalStatus] = useState(null);
-  const [catalog, setCatalog] = useState(null);
+  const [snapshot, setCatalog] = useState(null);
+  const catalog = projectCatalogFor(context, snapshot);
   const [catalogError, setCatalogError] = useState("");
   const [editing, setEditing] = useState(null);
   const [switching, setSwitching] = useState(false);
@@ -224,10 +225,8 @@ function Environment({ context, refresh, changing, children }) {
     try {
       const result = projectCatalogFor(context, await api("/client/project-envs"));
       if (serial !== catalogSequence.current) return null;
-      if (result) {
-        setCatalog(result);
-        setCatalogError("");
-      }
+      setCatalog(result);
+      if (result) setCatalogError("");
       return result;
     } catch (error) {
       // An older poll can fail when a newer request changes the catalog.

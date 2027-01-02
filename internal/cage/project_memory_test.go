@@ -41,6 +41,33 @@ func TestProjectMemoryBoundaries(t *testing.T) {
 	}
 }
 
+func TestProjectStartupBudgetMiB(t *testing.T) {
+	// A 32 GiB host reserves 4 GiB of physical memory. The two new
+	// 2.5 GiB guests also need 512 MiB each, even at an exact boundary.
+	m := ProjectMemory{Known: true, Total: 32 << 30, Physical: 11 << 30, Growth: 1 << 30, Commit: 8 << 30}
+	check := func(want int, known bool) {
+		t.Helper()
+		remaining, overhead, ok := m.StartupBudgetMiB()
+		if remaining != want || overhead != 512 || ok != known {
+			t.Fatalf("remaining=%d overhead=%d known=%v", remaining, overhead, ok)
+		}
+		if (ok && remaining >= 2560+overhead) != (m.Check(2560) == nil) {
+			t.Fatal("display and startup admission disagree")
+		}
+	}
+	check(6144, true)
+	m.Growth++
+	check(6143, true)
+	m.Commit = 5 << 30
+	check(3072, true)
+	m.Commit--
+	check(3071, true)
+	m.Commit = 1 << 30
+	check(0, true)
+	m.Known = false
+	check(0, false)
+}
+
 func TestProjectMemoryColdGrowthAndRecovery(t *testing.T) {
 	m := ProjectMemory{Known: true, Total: 31899 << 20, Physical: 10784 << 20, Commit: 7208 << 20, Growth: 4324 << 20}
 	if n, ok := m.GuestMiB(); !ok || n != 1960 {

@@ -40,7 +40,7 @@ import { ProjectAppearanceDialog, ProjectIcon } from "./project-appearance";
 import { WorkspaceTabs } from "./workspace-tabs";
 import { detachedHostTerminals, SESSION_PREVIEW_LIMIT, endedTerminalTargets, previewSessionRows, projectSessionRows, runningTerminalTargets, sessionKey, groupProjectSessions } from "./session-order.mjs";
 import { AccountMenu } from "./account";
-import { ProjectPower, ProjectRows } from "./project-tree";
+import { ProjectCapacity, ProjectPower, ProjectRows } from "./project-tree";
 import { useSSHNavigation } from "./remote-hosts";
 import { useTranslation } from "./interface-language.mjs";
 
@@ -513,6 +513,7 @@ export function WorkspaceSidebar({
             </button>
           </span>
         </div>
+        {managed && <ProjectCapacity model={pool}/>}
         {sessionError && (
           <div className="sidebar-session-error">
             <div role="alert">

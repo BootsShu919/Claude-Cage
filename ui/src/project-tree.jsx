@@ -4,7 +4,7 @@ import { api, native } from "./api";
 import { Modal } from "./modal";
 import { useTranslation } from "./interface-language.mjs";
 import { assertConnection, getClientContext } from "./client-context.mjs";
-import { maskedMailbox, projectActionBody, projectPowerAction, projectStatus } from "./project-tree-state.mjs";
+import { maskedMailbox, projectActionBody, projectCapacity, projectPowerAction, projectStatus, referenceGuestMiB } from "./project-tree-state.mjs";
 import "./project-tree.css";
 
 export function ProjectPower({ model, row, disabled }) {
@@ -15,6 +15,27 @@ export function ProjectPower({ model, row, disabled }) {
     aria-label={label} title={label} onClick={() => row.running ? model.stop(row) : model.select(row, "start")}>
     {row.running ? <Power size={14}/> : <Play size={14}/>}
   </button>;
+}
+
+// Round down so 3071 MiB never looks like enough for a 3 GiB start.
+function memoryLabel(mib) {
+  return mib < 1024 ? mib + " MiB" : Math.floor(mib * 100 / 1024) / 100 + " GiB";
+}
+
+export function ProjectCapacity({ model }) {
+  const tr = useTranslation();
+  if (!model?.budget) return null;
+  const { running, unknown, pending, available, additional } = projectCapacity(model.rows, model.budget);
+  const missing = tr("未知");
+  return <div className="pool-capacity">
+    <dl>
+      <div><dt>{tr("运行中")}</dt><dd>{unknown ? (running ? "≥ " + running : missing) : running}</dd></div>
+      <div><dt>{tr("剩余内存预算")}</dt><dd>{available === null ? missing : memoryLabel(available)}</dd></div>
+      <div><dt>{tr("预计可再开")}</dt><dd>{additional ?? missing}</dd></div>
+    </dl>
+    <small>{unknown ? tr("连接状态待确认") : pending ? tr("正在处理") :
+      additional !== null && tr("每台按 {0} 加 {1} 预留估算", memoryLabel(referenceGuestMiB), memoryLabel(model.budget.overhead_mib))}</small>
+  </div>;
 }
 
 export function ProjectRows({ model, compact = false }) {
@@ -28,6 +49,7 @@ export function ProjectRows({ model, compact = false }) {
     {!compact && <div className="ssh-list-heading"><span>{tr("Cage 隔离环境")}</span>
       {canCreate && <button className="icon-button" disabled={busy} title={tr("新建隔离项目")} aria-label={tr("新建隔离项目")} onClick={() => manage()}><Plus size={16}/></button>}
     </div>}
+    {(!compact || !current) && <ProjectCapacity model={model}/>}
     {rows.filter(row => !row.archived && (!compact || row.id !== current)).map(row => {
       const open = expanded === row.id;
       const active = row.id === current;

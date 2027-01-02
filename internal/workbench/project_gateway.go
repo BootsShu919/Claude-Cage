@@ -69,8 +69,9 @@ func (p *projectDirectory) Budget() desktopclient.ProjectBudget {
 	if disk, ok := host.FreeGiB(p.Root); ok {
 		b.FreeDisk = &disk
 	}
-	if capacity, ok := cage.SampleProjectMemory().GuestMiB(); ok {
-		memory := capacity / 1024
+	if remaining, overhead, ok := cage.SampleProjectMemory().StartupBudgetMiB(); ok {
+		b.RemainingMiB, b.OverheadMiB = &remaining, overhead
+		memory := max(0, remaining-overhead) / 1024
 		b.GuestMemory = &memory
 	}
 	return b

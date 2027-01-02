@@ -16,6 +16,8 @@ const view = { mode: "local", desktop_gateway: true, project_envs: true, project
   project_id: rows[0].id, connection_id: "first", name: rows[0].name, client_platform: "windows",
   server_platform: "windows", connection: { state: "connected" }, instance_id: "one" };
 let revision = 2, created, stopRequest, mail = "", refuse = true, candidate, generation = 0;
+const budget = { min_memory_gib: 2, min_disk_gib: 16, free_disk_gib: 48, guest_memory_gib: 5,
+  remaining_memory_mib: 6144, overhead_mib: 512 };
 const calls = [];
 const identity = { account_id: account, browser_id: display, mail_opened: 1 };
 const starts = [];
@@ -34,14 +36,14 @@ try {
       if (path === "/client/project-envs") {
         if (body) {
           created = body;
-          rows.push({ id: "c".repeat(12), name: body.name, known: true });
+          rows.push({ id: "c".repeat(12), name: body.name, known: true, running: false });
           revision++;
           json = rows.at(-1);
-        } else json = { projects: rows, revision, active_project_id: view.project_id, connection_id: view.connection_id,
-          budget: { min_memory_gib: 2, min_disk_gib: 16, free_disk_gib: 48, guest_memory_gib: 6 } };
+        } else json = { projects: rows, revision, active_project_id: view.project_id, connection_id: view.connection_id, budget };
       }
       if (path.endsWith("/actions")) {
         stopRequest = body;
+        budget.remaining_memory_mib = 9216;
         Object.assign(rows[0], { running: false, service_running: false, controller_id: "" });
         Object.assign(view, { mode: "none", project_id: "", connection_id: "empty", connection: { state: "disconnected" } });
         json = view;
@@ -102,6 +104,15 @@ try {
   assert.ok(!(await page.locator(".workspace-sidebar").innerText()).includes("alpha@example.org"));
   assert.equal(await page.locator(".pool-indicator small").innerText(), "a•••@…");
   if (process.env.CAGE_P5_SCREENSHOT) await page.screenshot({path:process.env.CAGE_P5_SCREENSHOT});
+  const capacity = page.locator(".sidebar-scroll .pool-capacity");
+  assert.deepEqual(await capacity.locator("dd").allTextContents(), ["1", "6 GiB", "2"]);
+  assert.match(await capacity.innerText(), /2\.5 GiB.*512 MiB/);
+  rows[1].known = false;
+  budget.remaining_memory_mib = 3071;
+  await capacity.getByText("2.99 GiB").waitFor();
+  assert.deepEqual(await capacity.locator("dd").allTextContents(), ["≥ 1", "2.99 GiB", "未知"]);
+  rows[1].known = true;
+  await capacity.locator("dd").last().filter({ hasText: /^0$/ }).waitFor();
   await page.locator(".pool-target", { hasText: "Cage02" }).click();
   await page.locator(".ssh-sidebar [role=alert]").first().waitFor();
   assert.equal(calls.includes("resumeView"), true);
@@ -131,6 +142,7 @@ try {
   await page.getByRole("dialog").getByRole("button", { name: "停止环境" }).click();
   await page.locator(".ssh-sidebar .pool-target", { hasText: "Cage01" }).waitFor();
   assert.deepEqual(stopRequest, {action:"stop", revision:2, connection_id:"next-2", controller_id:"controller-A"});
+  assert.deepEqual(await page.locator(".ssh-sidebar .pool-capacity dd").allTextContents(), ["0", "9 GiB", "3"]);
   await button("新建隔离项目").first().click();
   await page.locator("#pool-edit input").fill("Cage03");
   await button("选择项目专属文件夹").click();

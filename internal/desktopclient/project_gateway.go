@@ -134,10 +134,12 @@ type ProjectStatus struct {
 	DesktopLocalStatus
 }
 type ProjectBudget struct {
-	FreeDisk    *int `json:"free_disk_gib,omitempty"`
-	GuestMemory *int `json:"guest_memory_gib,omitempty"`
-	MinDisk     int  `json:"min_disk_gib"`
-	MinMemory   int  `json:"min_memory_gib"`
+	FreeDisk     *int `json:"free_disk_gib,omitempty"`
+	GuestMemory  *int `json:"guest_memory_gib,omitempty"`
+	RemainingMiB *int `json:"remaining_memory_mib,omitempty"`
+	OverheadMiB  int  `json:"overhead_mib,omitempty"`
+	MinDisk      int  `json:"min_disk_gib"`
+	MinMemory    int  `json:"min_memory_gib"`
 }
 
 type ProjectList struct {
@@ -167,10 +169,6 @@ func (d *DesktopGateway) ProjectStatus(ctx context.Context) (ProjectList, error)
 	}
 	out.Revision = c.Revision
 	out.Projects = make([]ProjectStatus, 0, len(c.Projects))
-	if provider, ok := d.Projects.(interface{ Budget() ProjectBudget }); ok {
-		budget := provider.Budget()
-		out.Budget = &budget
-	}
 	var workers sync.WaitGroup
 	queue := make(chan int, len(c.Projects))
 	for _, item := range c.Projects {
@@ -206,6 +204,11 @@ func (d *DesktopGateway) ProjectStatus(ctx context.Context) (ProjectList, error)
 	workers.Wait()
 	if err := ctx.Err(); err != nil {
 		return ProjectList{}, err
+	}
+	// Slow controller probes should not age the host memory sample.
+	if provider, ok := d.Projects.(interface{ Budget() ProjectBudget }); ok {
+		budget := provider.Budget()
+		out.Budget = &budget
 	}
 	// No claims lease across controller I/O. Discard mixed generations,
 	// including a restored catalog with the same revision but other grants.

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { clientStorageKey, getClientContext, setClientContext } from "./client-context.mjs";
 import { native } from "./api.js";
-import { projectActionBody, projectCatalogFor, privateNotification, projectPowerAction, projectStatus, rememberProjectOpen, takeProjectOpen, maskedMailbox } from "./project-tree-state.mjs";
+import { projectActionBody, projectCapacity, projectCatalogFor, privateNotification, projectPowerAction, projectStatus, rememberProjectOpen, takeProjectOpen, maskedMailbox } from "./project-tree-state.mjs";
 
 const a = { mode: "local", project_id: "A", connection_id: "a1", instance_id: "vm1", name: "Cage01", project_management: true };
 const b = { ...a, project_id: "B", connection_id: "b1" };
@@ -16,6 +16,28 @@ test("empty project pool is available before setup and stale polls cannot replac
   assert.equal(projectCatalogFor(a, { ...result, connection_id: "a1", active_project_id: "B" }), null);
   assert.equal(projectStatus({ known: true, running: false, service_running: true }), "已停止");
   assert.equal(projectStatus({ known: false, running: false }), "连接状态待确认");
+});
+
+test("capacity counts only live guests and never deducts their memory twice", () => {
+  const live = { known: true, running: true };
+  const idle = { known: true, running: false, service_running: true };
+  const budget = { remaining_memory_mib: 6144, overhead_mib: 512, guest_memory_gib: 5 };
+  const rows = [idle, live, { ...live, locked: true }, { ...live, archived: true }, { archived: true }];
+  assert.deepEqual(projectCapacity(rows, budget), {
+    running: 2, unknown: false, pending: false, available: 6144, additional: 2,
+  });
+  assert.equal(projectCapacity([], budget).additional, 2);
+  assert.equal(projectCapacity(rows, { ...budget, overhead_mib: 513 }).additional, 1);
+  for (const [remaining, expected] of [[6143, 1], [3072, 1], [3071, 0], [0, 0], [-1, null], [null, null]]) {
+    assert.equal(projectCapacity(rows, { ...budget, remaining_memory_mib: remaining }).additional, expected);
+  }
+  const partial = projectCapacity([...rows, { known: false, running: true }], budget);
+  assert.equal(partial.running, 2);
+  assert.equal(partial.unknown, true);
+  assert.equal(partial.additional, null);
+  assert.equal(projectCapacity([{ ...idle, job_running: true }], budget).additional, null);
+  assert.equal(projectCapacity(rows, { guest_memory_gib: 8 }).additional, null);
+  assert.equal(projectCapacity(rows, { remaining_memory_mib: 3072 }).additional, null);
 });
 
 test("power controls require known idle state and stopping requires a live controller", () => {

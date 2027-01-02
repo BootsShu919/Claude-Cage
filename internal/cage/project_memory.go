@@ -54,9 +54,16 @@ func (m ProjectMemory) budget() (int, string) {
 
 const projectOverheadMiB = 512
 
-func (m ProjectMemory) GuestMiB() (int, bool) {
+// StartupBudgetMiB reports the pool headroom and the per-VM overhead.
+// Keep these separate: each additional guest incurs its own overhead.
+func (m ProjectMemory) StartupBudgetMiB() (remaining, overhead int, known bool) {
 	available, reason := m.budget()
-	return max(0, available-projectOverheadMiB), reason != ""
+	return max(0, available), projectOverheadMiB, reason != ""
+}
+
+func (m ProjectMemory) GuestMiB() (int, bool) {
+	remaining, overhead, known := m.StartupBudgetMiB()
+	return max(0, remaining-overhead), known
 }
 
 func (m ProjectMemory) Check(memoryMiB int) error {

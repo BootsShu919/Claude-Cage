@@ -63,6 +63,11 @@ func TestP80OfflineCatalog(t *testing.T) {
 				if err != nil || len(status.Projects) != n || status.Revision != uint64(n) {
 					t.Fatalf("status %d: %v", n, err)
 				}
+				b := status.Budget
+				if b == nil || b.RemainingMiB == nil || b.GuestMemory == nil || b.OverheadMiB != 512 ||
+					*b.GuestMemory != max(0, *b.RemainingMiB-b.OverheadMiB)/1024 {
+					t.Fatal("missing or inconsistent Windows memory sample")
+				}
 				for i, row := range status.Projects {
 					if row.ID != list.Projects[i].ID || !row.Known || row.ServiceRunning || row.Running || row.ControllerID != "" {
 						t.Fatalf("unexpected offline status at row %d", i)

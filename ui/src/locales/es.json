@@ -1,4 +1,7 @@
 {
+  "剩余内存预算": "Memoria restante",
+  "预计可再开": "Adicionales (est.)",
+  "每台按 {0} 加 {1} 预留估算": "Por máquina, {0} más {1} de reserva",
   "接回 {0}": "Retomar {0}",
   "停止 {0}": "Detener {0}",
   "账号浏览器": "Navegador de la cuenta",
