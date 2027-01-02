@@ -51,6 +51,10 @@ func (pool Pool) validate() error {
 
 // List never activates a workload, reads account secrets or writes to disk.
 func (pool Pool) List() (sp.Catalog, error) {
+	return pool.list(nil)
+}
+
+func (pool Pool) list(policies map[string]sp.Policy) (sp.Catalog, error) {
 	if err := pool.validate(); err != nil {
 		return sp.Catalog{}, err
 	}
@@ -59,14 +63,78 @@ func (pool Pool) List() (sp.Catalog, error) {
 		return sp.Catalog{}, err
 	}
 	for _, item := range c.Projects {
-		if _, err := sp.ReadPolicy(pool.profile(item.ID), c, item); err != nil {
+		p, err := sp.ReadPolicy(pool.profile(item.ID), c, item)
+		if err != nil {
 			return sp.Catalog{}, err
+		}
+		if policies != nil && !item.Returned {
+			policies[item.ID] = p
 		}
 	}
 	return c, nil
 }
 
 func (pool Pool) profile(id string) string { return filepath.Join(pool.Root, "p", id) }
+
+// StatusSnapshot shares verified catalog and storage reads only within one
+// refresh. Mutation, selection and controller launch still go through Resolve.
+func (pool Pool) StatusSnapshot(ctx context.Context, probe func(context.Context, string, string) (desktopclient.DesktopLocalStatus, error)) (sp.Catalog, desktopclient.ProjectProbe, error) {
+	policies := make(map[string]sp.Policy)
+	c, err := pool.list(policies)
+	if err != nil {
+		return sp.Catalog{}, nil, err
+	}
+	active := make(map[string]sp.Project)
+	grantsOK := true
+	for _, item := range c.Projects {
+		if ctx.Err() != nil {
+			return sp.Catalog{}, nil, ctx.Err()
+		}
+		if item.Returned {
+			continue
+		}
+		// Archived projects retain their workspace until explicitly returned.
+		p := policies[item.ID]
+		if id, e := sp.DirectoryID(p.Workspace); e != nil || id != p.DirectoryID || !paths.Equal(filepath.Clean(p.Workspace), p.Workspace) {
+			grantsOK = false
+		}
+		if !item.Archived {
+			active[item.ID] = item
+		}
+	}
+	check := desktopclient.StatusWorkspaceCheck(pool.Root, c)
+	return c, func(ctx context.Context, id string) (desktopclient.DesktopLocalStatus, error) {
+		var unknown desktopclient.DesktopLocalStatus
+		item, ok := active[id]
+		if !ok {
+			return unknown, sp.ErrProjectBoundary
+		}
+		dir := pool.profile(id)
+		// Recheck the target just before contacting its private controller.
+		p, err := sp.ReadPolicy(dir, c, item)
+		if err != nil {
+			return unknown, err
+		}
+		if err = p.Check(dir); err != nil {
+			return unknown, err
+		}
+		if !grantsOK {
+			return unknown, sp.ErrProjectRecovery
+		}
+		for other, policy := range policies {
+			if other != id && sp.Overlap(p.Workspace, policy.Workspace) {
+				return unknown, sp.ErrProjectBoundary
+			}
+		}
+		if err = check(p.Workspace, dir); err != nil {
+			return unknown, err
+		}
+		if err = ctx.Err(); err != nil {
+			return unknown, err
+		}
+		return probe(ctx, id, dir)
+	}, nil
+}
 
 func (pool Pool) Resolve(id string) (string, error) {
 	if !sp.ProjectID(id) {

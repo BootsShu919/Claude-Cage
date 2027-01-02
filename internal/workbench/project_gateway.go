@@ -85,11 +85,25 @@ func newProjectDirectory(root, exe string) *projectDirectory {
 	return &projectDirectory{Pool: projectenv.Pool{Root: root}, exe: exe, controllers: make(map[string]*desktopLocal)}
 }
 
+func (p *projectDirectory) StatusSnapshot(ctx context.Context) (storagepath.Catalog, desktopclient.ProjectProbe, error) {
+	return p.Pool.StatusSnapshot(ctx, func(ctx context.Context, id, dir string) (desktopclient.DesktopLocalStatus, error) {
+		local, err := p.controller(id, dir)
+		if err != nil {
+			return desktopclient.DesktopLocalStatus{}, err
+		}
+		return local.Status(ctx)
+	})
+}
+
 func (p *projectDirectory) Controller(id string) (desktopclient.DesktopLocalController, error) {
 	dir, err := p.Resolve(id)
 	if err != nil {
 		return nil, err
 	}
+	return p.controller(id, dir)
+}
+
+func (p *projectDirectory) controller(id, dir string) (*desktopLocal, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if c := p.controllers[id]; c != nil {

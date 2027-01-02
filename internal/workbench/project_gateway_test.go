@@ -20,10 +20,23 @@ import (
 type gatewayPool struct {
 	sp.Catalog
 	locals map[string]*gatewayLocalFixture
+	probe  dc.ProjectProbe
 }
 
 func (p *gatewayPool) Registered() bool          { return true }
 func (p *gatewayPool) List() (sp.Catalog, error) { return p.Catalog, nil }
+func (p *gatewayPool) StatusSnapshot(context.Context) (sp.Catalog, dc.ProjectProbe, error) {
+	if p.probe != nil {
+		return p.Catalog, p.probe, nil
+	}
+	return p.Catalog, func(ctx context.Context, id string) (dc.DesktopLocalStatus, error) {
+		local, err := p.Controller(id)
+		if err != nil {
+			return dc.DesktopLocalStatus{}, err
+		}
+		return local.Status(ctx)
+	}, nil
+}
 func (p *gatewayPool) Controller(id string) (dc.DesktopLocalController, error) {
 	if f := p.locals[id]; f != nil {
 		return f, nil

@@ -55,6 +55,29 @@ func validateWorkspace(path, profile string, transfer bool) (string, error) {
 		}
 		abs = expected
 	}
+	return checkWorkspace(abs, profile, home, nil)
+}
+
+// StatusWorkspaceCheck resolves private storage aliases once per listing.
+// The caller must independently check all workspace identities and grants.
+func StatusWorkspaceCheck(root string, c storagepath.Catalog) func(string, string) error {
+	private, err := storagepath.ProjectStatusPaths(root, c)
+	if err == nil {
+		private, err = includePhysicalPaths(private)
+	}
+	home, _ := os.UserHomeDir()
+	return func(workspace, profile string) error {
+		if err != nil {
+			return storagepath.ErrProjectRecovery
+		}
+		_, e := checkWorkspace(workspace, profile, home, private)
+		return e
+	}
+}
+
+// Only status probes supply a request-local set of private paths. Actual
+// grants always resolve the current private directories independently.
+func checkWorkspace(abs, profile, home string, private []string) (string, error) {
 	st, err := os.Stat(abs)
 	if err != nil || !st.IsDir() {
 		return "", errors.New("请选择一个项目文件夹")
@@ -73,9 +96,11 @@ func validateWorkspace(path, profile string, transfer bool) (string, error) {
 	if paths.Equal(abs, home) || filepath.Dir(abs) == abs {
 		return "", errors.New("请选择具体项目，不要共享主目录、Cage 配置或包含配置的上级目录")
 	}
-	private, err := PrivateProjectDirectories(profile)
-	if err != nil {
-		return "", err
+	if private == nil {
+		private, err = PrivateProjectDirectories(profile)
+		if err != nil {
+			return "", err
+		}
 	}
 	for _, dir := range private {
 		if storagepath.Overlap(abs, dir) {

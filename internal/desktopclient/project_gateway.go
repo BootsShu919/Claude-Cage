@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 type ProjectDirectory interface {
 	Registered() bool
 	List() (sp.Catalog, error)
+	StatusSnapshot(context.Context) (sp.Catalog, ProjectProbe, error)
 	Controller(string) (DesktopLocalController, error)
 	Update(string, string, bool, uint64) error
 }
@@ -122,6 +124,9 @@ func (t *DesktopTarget) suspend(ctx context.Context) error {
 	return suspendLocalView(ctx, t)
 }
 
+// A probe is scoped to one listing. It cannot connect, stop or release a controller.
+type ProjectProbe func(context.Context, string) (DesktopLocalStatus, error)
+
 type ProjectStatus struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -144,16 +149,24 @@ type ProjectList struct {
 }
 
 func (d *DesktopGateway) ProjectStatus(ctx context.Context) (ProjectList, error) {
-	c, err := d.Projects.List()
-	if err != nil {
-		return ProjectList{}, errProjectChanged
+	if err := ctx.Err(); err != nil {
+		return ProjectList{}, err
 	}
 	d.Mu.RLock()
-	out := ProjectList{Revision: c.Revision, ConnectionID: d.Generation, Projects: make([]ProjectStatus, 0, len(c.Projects))}
+	out := ProjectList{ConnectionID: d.Generation}
 	if d.Active != nil {
 		out.Active = d.Active.ProjectID
 	}
 	d.Mu.RUnlock()
+	c, status, err := d.Projects.StatusSnapshot(ctx)
+	if ctx.Err() != nil {
+		return ProjectList{}, ctx.Err()
+	}
+	if err != nil || status == nil {
+		return ProjectList{}, errProjectChanged
+	}
+	out.Revision = c.Revision
+	out.Projects = make([]ProjectStatus, 0, len(c.Projects))
 	if provider, ok := d.Projects.(interface{ Budget() ProjectBudget }); ok {
 		budget := provider.Budget()
 		out.Budget = &budget
@@ -177,15 +190,13 @@ func (d *DesktopGateway) ProjectStatus(ctx context.Context) (ProjectList, error)
 					return
 				}
 				row := &out.Projects[i]
-				local, e := d.Projects.Controller(row.ID)
+				probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+				st, e := status(probe, row.ID)
+				expired := probe.Err() != nil
+				cancel()
 				if e != nil {
 					row.Message = sp.DirectoryIssue(e)
-					continue
-				}
-				probe, cancel := context.WithTimeout(ctx, 3*time.Second)
-				st, e := local.Status(probe)
-				cancel()
-				if e == nil {
+				} else if !expired {
 					st.Message = "" // controller diagnostics can contain private paths
 					row.DesktopLocalStatus = st
 				}
@@ -193,6 +204,16 @@ func (d *DesktopGateway) ProjectStatus(ctx context.Context) (ProjectList, error)
 		})
 	}
 	workers.Wait()
+	if err := ctx.Err(); err != nil {
+		return ProjectList{}, err
+	}
+	// No claims lease across controller I/O. Discard mixed generations,
+	// including a restored catalog with the same revision but other grants.
+	current, err := d.Projects.List()
+	if err != nil || c.Owner != current.Owner || c.Revision != current.Revision ||
+		!slices.Equal(c.Projects, current.Projects) || d.checkGeneration(out.ConnectionID) != nil {
+		return ProjectList{}, errProjectChanged
+	}
 	return out, ctx.Err()
 }
 

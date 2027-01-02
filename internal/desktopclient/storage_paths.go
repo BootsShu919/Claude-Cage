@@ -18,7 +18,10 @@ func PrivateProjectDirectories(profile string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	directories = append(directories, profile)
+	return includePhysicalPaths(append(directories, profile))
+}
+
+func includePhysicalPaths(directories []string) ([]string, error) {
 	for _, directory := range directories {
 		physical, err := storagepath.Physical(directory)
 		if os.IsNotExist(err) {

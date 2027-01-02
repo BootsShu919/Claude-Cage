@@ -221,12 +221,19 @@ function Environment({ context, refresh, changing, children }) {
   const poolEnabled = context.project_management && context.client_platform === "windows" && (!remote || context.project_envs);
   const readCatalog = useCallback(async () => {
     const serial = ++catalogSequence.current;
-    const result = projectCatalogFor(context, await api("/client/project-envs"));
-    if (serial === catalogSequence.current && result) {
-      setCatalog(result);
-      setCatalogError("");
+    try {
+      const result = projectCatalogFor(context, await api("/client/project-envs"));
+      if (serial !== catalogSequence.current) return null;
+      if (result) {
+        setCatalog(result);
+        setCatalogError("");
+      }
+      return result;
+    } catch (error) {
+      // An older poll can fail when a newer request changes the catalog.
+      if (serial !== catalogSequence.current) return null;
+      throw error;
     }
-    return result;
   }, [context]);
   useEffect(() => {
     if (!poolEnabled) return;

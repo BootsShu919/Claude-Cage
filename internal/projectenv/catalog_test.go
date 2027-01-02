@@ -190,7 +190,15 @@ func TestRefuseChangedIdentityOrProjection(t *testing.T) {
 			default:
 				must(t, save(profile, key, map[string]any{"version": 99, "workspace": b, "directory": b, "paths": []string{a, b}}))
 			}
-			_, err := p.Resolve(id)
+			_, probe, err := p.StatusSnapshot(t.Context(), func(context.Context, string, string) (desktopclient.DesktopLocalStatus, error) {
+				t.Fatal("contacted controller despite changed grant")
+				return desktopclient.DesktopLocalStatus{}, nil
+			})
+			if err == nil {
+				_, err = probe(t.Context(), id)
+			}
+			denied(t, err)
+			_, err = p.Resolve(id)
 			denied(t, err)
 			_, err = desktopclient.ValidateWorkspace(a, profile)
 			denied(t, err)
@@ -198,6 +206,45 @@ func TestRefuseChangedIdentityOrProjection(t *testing.T) {
 			denied(t, err)
 		})
 	}
+}
+
+func TestStatusSnapshotRetainsArchivedClaims(t *testing.T) {
+	p, a, b := fixture(t)
+	one := create(t, p, request(a, 1))
+	two := create(t, p, request(b, 2))
+	must(t, p.Update(two.ID, two.Name, true, 2))
+	var called bool
+	status := func(ctx context.Context, id, profile string) (desktopclient.DesktopLocalStatus, error) {
+		if id != one.ID || profile != p.profile(one.ID) {
+			t.Fatal("wrong controller", id)
+		}
+		called = true
+		return desktopclient.DesktopLocalStatus{Known: true}, nil
+	}
+	_, probe, err := p.StatusSnapshot(t.Context(), status)
+	must(t, err)
+	for _, id := range []string{two.ID, "../", "ffffffffffff"} {
+		_, err = probe(t.Context(), id)
+		denied(t, err)
+	}
+	_, err = probe(t.Context(), one.ID)
+	must(t, err)
+	if !called {
+		t.Fatal("active project was skipped")
+	}
+	called = false
+	// Changing only a backup record does not advance the catalog revision.
+	archive := filepath.Join(p.profile(two.ID), "storage-recovery-archive-0123456789abcdef")
+	must(t, save(archive, sp.LocationFile, sp.Record{Directory: filepath.Join(a, "private"), ID: strings.Repeat("a", 32)}))
+	_, probe, err = p.StatusSnapshot(t.Context(), status)
+	must(t, err)
+	_, err = probe(t.Context(), one.ID)
+	denied(t, err)
+	if called {
+		t.Fatal("ignored archived storage overlap")
+	}
+	_, err = p.Resolve(one.ID)
+	denied(t, err)
 }
 
 func TestRecoverPublication(t *testing.T) {

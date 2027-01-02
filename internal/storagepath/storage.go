@@ -132,7 +132,33 @@ func Private(profile string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	private = append(private, managed...)
+	return otherProfilePaths(root, profile, append(private, managed...))
+}
+
+// ProjectStatusPaths collects the protected storage for one read-only status
+// refresh. Workspace grants are checked separately by owner. Never use this
+// partial set to authorize mounts or file access.
+func ProjectStatusPaths(root string, c Catalog) ([]string, error) {
+	private, err := otherProfilePaths(root, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range c.Projects {
+		if !ProjectID(item.ID) {
+			return nil, ErrProjectBoundary
+		}
+		profile := filepath.Join(root, "p", item.ID)
+		copies, err := StorageCopies(profile)
+		if err != nil {
+			return nil, err
+		}
+		private = append(private, profile, Transfers(profile))
+		private = append(private, copies...)
+	}
+	return private, nil
+}
+
+func otherProfilePaths(root, profile string, private []string) ([]string, error) {
 	clones, err := ListClones(root)
 	if err != nil {
 		return nil, err
