@@ -107,7 +107,7 @@ def send(proc, action, **args):
     proc.stdin.flush()
 
 
-def boot(run, guests, phase, target=None, disks=None, memory=320):
+def boot(run, guests, phase, target=None, disks=None, memory=320, on_ready=None):
     procs, results = {}, {}
     start = time.monotonic()
     try:
@@ -162,6 +162,8 @@ def boot(run, guests, phase, target=None, disks=None, memory=320):
                             and str(uuid.UUID(boot_id)) == boot_id, "invalid identity")
                     results[name] = (machine, key, uid, mac, boot_id)
             time.sleep(.25)
+        if on_ready:
+            on_ready(results)
         for name, proc in procs.items():
             if phase not in ("build", "audit"):
                 send(proc, "system_powerdown")
