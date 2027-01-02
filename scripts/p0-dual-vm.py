@@ -13,8 +13,8 @@ import time
 import pycdlib
 
 
-def seed(path, name):
-    # No host mounts, port forwarding, network device, account or login key.
+def seed(path, name, isolated_mac=None):
+    # No host mounts, port forwarding, uplink, account or login key.
     # Both guests bind the same guest-local port and verify a disk marker.
     script = """#!/bin/sh
 set -eu
@@ -49,6 +49,11 @@ poweroff
         "meta-data": f"instance-id: {name}\nlocal-hostname: {name}\n",
         "network-config": "version: 2\nethernets: {}\n",
     }
+    if isolated_mac:
+        # P8's disconnected QEMU hub avoids the 120s wait-online timeout.
+        parts["network-config"] = json.dumps({"version": 2, "ethernets": {
+            "lab": {"match": {"macaddress": isolated_mac}, "set-name": "lab",
+                    "addresses": ["192.0.2.2/24"], "accept-ra": False}}})
     for i, (label, data) in enumerate(parts.items()):
         raw = data.encode()
         iso.add_fp(io.BytesIO(raw), len(raw), iso_path=f"/FILE{i}.;1", rr_name=label)
