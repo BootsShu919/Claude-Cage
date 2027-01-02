@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -345,7 +346,7 @@ func (b *lockedBuffer) String() string {
 
 // startTestConnectProxy runs a minimal HTTP CONNECT + plain HTTP proxy for
 // end-to-end Mihomo chaining and failover verification.
-func startTestConnectProxy(t *testing.T, hits *atomic.Int32) (addr string, stop func()) {
+func startTestConnectProxy(t *testing.T, hits *atomic.Int32, allowed ...string) (addr string, stop func()) {
 	t.Helper()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -357,9 +358,15 @@ func startTestConnectProxy(t *testing.T, hits *atomic.Int32) (addr string, stop 
 	}
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Limit both CONNECT and plain HTTP to this fixture's listeners.
+			if !slices.Contains(allowed, r.URL.Host) {
+				t.Error("unexpected test proxy destination")
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			hits.Add(1)
 			if r.Method == http.MethodConnect {
-				up, err := net.DialTimeout("tcp4", r.Host, 3*time.Second)
+				up, err := net.DialTimeout("tcp4", r.URL.Host, 3*time.Second)
 				if err != nil {
 					http.Error(w, err.Error(), http.StatusBadGateway)
 					return
@@ -509,10 +516,6 @@ func verifyRelayFailover(t *testing.T, mihomoPath string, s Store, r1, r2, exitI
 	group := hops[0].GroupName
 	// 2. Live end-to-end failover: relay-1 -> exit -> target, then stop relay-1 -> relay-2 -> exit -> target, then stop relay-2 -> fail closed.
 	var r1Hits, r2Hits, exitHits, targetHits atomic.Int32
-	r1Addr, stopR1 := startTestConnectProxy(t, &r1Hits)
-	r2Addr, stopR2 := startTestConnectProxy(t, &r2Hits)
-	exitAddr, _ := startTestConnectProxy(t, &exitHits)
-
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/probe" {
 			w.WriteHeader(http.StatusNoContent)
@@ -522,7 +525,11 @@ func verifyRelayFailover(t *testing.T, mihomoPath string, s Store, r1, r2, exitI
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, "via-fixed-exit")
 	}))
-	defer target.Close()
+	t.Cleanup(target.Close)
+	targetAddr := target.Listener.Addr().String()
+	exitAddr, _ := startTestConnectProxy(t, &exitHits, targetAddr)
+	r1Addr, stopR1 := startTestConnectProxy(t, &r1Hits, exitAddr, targetAddr)
+	r2Addr, stopR2 := startTestConnectProxy(t, &r2Hits, exitAddr, targetAddr)
 
 	mixedPort, releasePort := reserveTestMixedPort(t)
 
@@ -680,6 +687,7 @@ func verifyRelayFailover(t *testing.T, mihomoPath string, s Store, r1, r2, exitI
 	exitBefore := exitHits.Load()
 	r2Before := r2Hits.Load()
 	var phase2Err error
+	body = "" // Do not reuse the response from relay-1.
 	for i := 0; i < 30; i++ {
 		var pg struct {
 			Now string `json:"now"`
@@ -693,7 +701,7 @@ func verifyRelayFailover(t *testing.T, mihomoPath string, s Store, r1, r2, exitI
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if phase2Err != nil || r2Hits.Load() <= r2Before || exitHits.Load() <= exitBefore {
+	if phase2Err != nil || body != "via-fixed-exit" || r2Hits.Load() <= r2Before || exitHits.Load() <= exitBefore {
 		t.Fatalf("phase 2 failover did not switch to relay2->exit: err=%v r2=%d->%d exit=%d->%d\nmihomo logs:\n%s",
 			phase2Err, r2Before, r2Hits.Load(), exitBefore, exitHits.Load(), mihomoLogs.String())
 	}

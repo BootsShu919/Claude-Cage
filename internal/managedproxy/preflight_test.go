@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -101,29 +102,22 @@ func TestReserveMixedPortOutsideSingleProtocolRanges(t *testing.T) {
 	defer udp.Close()
 }
 
-// TestHelperPreflightCore acts as a cross-platform stand-in for mihomo during
-// StartPreflight unit tests when CAGE_TEST_PREFLIGHT_CORE=1.
-func TestHelperPreflightCore(t *testing.T) {
-	if os.Getenv("CAGE_TEST_PREFLIGHT_CORE") != "1" {
-		return
-	}
+// StartPreflight invokes the core with its own flags and a clean environment.
+// Handle those two invocations before Go parses test flags, without a shell.
+func TestMain(m *testing.M) {
 	args := os.Args[1:]
-	var validate bool
-	var configPath string
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "-t":
-			validate = true
-		case "-f":
-			if i+1 < len(args) {
-				configPath = args[i+1]
-				i++
-			}
-		}
+	validate := len(args) == 5 && args[0] == "-t"
+	if validate {
+		args = args[1:]
 	}
-	if configPath == "" {
-		os.Exit(2)
+	if len(args) == 4 && args[0] == "-d" && args[2] == "-f" &&
+		strings.HasPrefix(filepath.Base(args[1]), preflightDirPrefix) && args[3] == filepath.Join(args[1], "config.yaml") {
+		runPreflightHelper(args[3], validate)
 	}
+	os.Exit(m.Run())
+}
+
+func runPreflightHelper(configPath string, validate bool) {
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
 		os.Exit(3)
@@ -143,10 +137,12 @@ func TestHelperPreflightCore(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
 		os.Exit(4)
 	}
-	if record := os.Getenv("CAGE_TEST_PREFLIGHT_RECORD"); record != "" {
-		_ = os.WriteFile(record, raw, 0600)
+	parent := filepath.Dir(filepath.Dir(configPath))
+	if err := os.WriteFile(filepath.Join(parent, "captured.yaml"), raw, 0600); err != nil {
+		os.Exit(2)
 	}
-	mode := os.Getenv("CAGE_TEST_PREFLIGHT_MODE")
+	modeBytes, _ := os.ReadFile(filepath.Join(parent, "mode.txt"))
+	mode := string(modeBytes)
 	if validate {
 		if mode == "fail-validate" {
 			os.Exit(5)
@@ -204,9 +200,6 @@ func TestHelperPreflightCore(t *testing.T) {
 }
 
 func TestStartPreflightUsesCandidateDNSAndIsolatesFromActiveProxy(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("helper re-exec uses POSIX test binary flags; Windows cross-compile verified separately")
-	}
 	profile := t.TempDir()
 	s, err := Load(profile)
 	if err != nil {
@@ -227,18 +220,18 @@ func TestStartPreflightUsesCandidateDNSAndIsolatesFromActiveProxy(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	// Wrapper script invokes our compiled test binary in TestHelperPreflightCore mode.
-	wrapper := filepath.Join(t.TempDir(), "fake-mihomo")
-	recordFile := filepath.Join(t.TempDir(), "captured.yaml")
-	modeFile := filepath.Join(t.TempDir(), "mode.txt")
+	recordFile := filepath.Join(Dir(profile), "captured.yaml")
+	modeFile := filepath.Join(Dir(profile), "mode.txt")
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := fmt.Sprintf("#!/bin/sh\nMODE=$(cat %q 2>/dev/null || true)\nexec env CAGE_TEST_PREFLIGHT_CORE=1 CAGE_TEST_PREFLIGHT_RECORD=%q CAGE_TEST_PREFLIGHT_MODE=\"$MODE\" %q -test.run=^TestHelperPreflightCore$ -- \"$@\"\n", modeFile, recordFile, exe)
-	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
+	prepareCoreSocket(t, profile)
+	active, err := net.Listen("unix", Socket(profile))
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer active.Close()
 
 	oldIface, oldCore := preflightPhysicalInterface, preflightCorePath
 	t.Cleanup(func() {
@@ -246,7 +239,7 @@ func TestStartPreflightUsesCandidateDNSAndIsolatesFromActiveProxy(t *testing.T) 
 	})
 	mockHostNetwork(t, nil, func(netip.Addr) (netip.Addr, bool) { return netip.Addr{}, false })
 	preflightPhysicalInterface = func(context.Context) (string, error) { return "en0", nil }
-	preflightCorePath = func() (string, error) { return wrapper, nil }
+	preflightCorePath = func() (string, error) { return exe, nil }
 
 	candidate := s
 	candidate.BootstrapDNS = []string{"https://223.6.6.6/dns-query", "https://1.12.12.12/dns-query"}
@@ -258,12 +251,13 @@ func TestStartPreflightUsesCandidateDNSAndIsolatesFromActiveProxy(t *testing.T) 
 	if err != nil {
 		t.Fatalf("StartPreflight failed: %v", err)
 	}
+	defer preflight.Close()
 	if preflight.Endpoint == s.Endpoint() {
 		t.Fatalf("preflight reused active endpoint %q", preflight.Endpoint)
 	}
 	u, err := url.Parse(preflight.Endpoint)
 	if err != nil || u.Scheme != "socks5" || u.Hostname() != "127.0.0.1" {
-		t.Fatalf("unexpected preflight endpoint: %q (%v)", preflight.Endpoint, err)
+		t.Fatal("expected a loopback SOCKS5 preflight endpoint")
 	}
 	port, err := strconv.Atoi(u.Port())
 	if err != nil || port == s.Port || port < 1 {
@@ -331,7 +325,7 @@ func TestStartPreflightUsesCandidateDNSAndIsolatesFromActiveProxy(t *testing.T) 
 		t.Fatalf("live preflight swept: %v", err)
 	}
 
-	// Closing stops the helper process and removes the temporary socket directory.
+	// Windows shares the private socket directory with the active proxy.
 	sockDir := filepath.Dir(captured.Socket)
 	preflight.Close()
 	preflight.Close() // idempotent
@@ -341,9 +335,15 @@ func TestStartPreflightUsesCandidateDNSAndIsolatesFromActiveProxy(t *testing.T) 
 	if _, err := os.Stat(captured.Socket); !os.IsNotExist(err) {
 		t.Fatalf("preflight socket left behind after Close: %v", err)
 	}
-	if _, err := os.Stat(sockDir); !os.IsNotExist(err) {
+	if _, err := os.Stat(sockDir); runtime.GOOS != "windows" && !os.IsNotExist(err) {
 		t.Fatalf("preflight socket dir left behind after Close: %v", err)
 	}
+
+	probe, err := net.DialTimeout("unix", Socket(profile), time.Second)
+	if err != nil {
+		t.Fatalf("active socket lost after preflight: %v", err)
+	}
+	_ = probe.Close()
 
 	// The controller may report its mixed port after the actual listener closed.
 	if err := os.WriteFile(modeFile, []byte("control-only"), 0600); err != nil {
@@ -393,10 +393,10 @@ func TestStartPreflightUsesCandidateDNSAndIsolatesFromActiveProxy(t *testing.T) 
 	}
 
 	// #1408: failing to launch the executable says nothing about the candidate.
-	missing := filepath.Join(profile, "private-core-path")
+	missing := filepath.Join(profile, "private-core-path.exe")
 	preflightCorePath = func() (string, error) { return missing, nil }
 	_, err = StartPreflight(t.Context(), profile, candidate, "")
-	preflightCorePath = func() (string, error) { return wrapper, nil }
+	preflightCorePath = func() (string, error) { return exe, nil }
 	if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "无法启动") || strings.Contains(err.Error(), missing) {
 		t.Errorf("launch failure misreported: %v", err)
 	}
@@ -459,11 +459,45 @@ func TestStartPreflightWithRealBundledMihomo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := net.DialTimeout("tcp4", u.Host, 2*time.Second)
-	if err != nil {
-		t.Fatalf("preflight mihomo not listening on %s: %v", u.Host, err)
+	// Stop at SOCKS5 authentication. No CONNECT or upstream traffic.
+	password, _ := u.User.Password()
+	if u.Scheme != "socks5" || u.Hostname() != "127.0.0.1" || u.User.Username() != "cage" || password == "" || password == s.Auth {
+		t.Fatal("preflight needs its own credentials")
 	}
-	_ = conn.Close()
+	for _, tc := range []struct {
+		name, password string
+		accept         bool
+	}{{"candidate", password, true}, {"active", s.Auth, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := net.DialTimeout("tcp4", u.Host, 2*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			exchange := func(request []byte) (reply [2]byte) {
+				t.Helper()
+				if _, err := conn.Write(request); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.ReadFull(conn, reply[:]); err != nil {
+					t.Fatal(err)
+				}
+				return reply
+			}
+			// Offer both anonymous and password authentication.
+			if exchange([]byte{5, 2, 0, 2}) != [2]byte{5, 2} {
+				t.Fatal("proxy did not require username/password")
+			}
+			request := append([]byte("\x01\x04cage"), byte(len(tc.password)))
+			request = append(request, tc.password...)
+			if reply := exchange(request); reply[0] != 1 || (reply[1] == 0) != tc.accept {
+				t.Fatalf("unexpected SOCKS5 authentication reply %v", reply)
+			}
+		})
+	}
 
 	preflight.Close()
 	if conn, err := net.DialTimeout("tcp4", u.Host, 300*time.Millisecond); err == nil {
