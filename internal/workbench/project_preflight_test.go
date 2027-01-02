@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -66,8 +67,8 @@ func TestProjectSetupMemoryPreflight(t *testing.T) {
 	s.ready = false
 	s.origin, s.token, s.session = "http://localhost:17777", strings.Repeat("a", 64), strings.Repeat("b", 64)
 	s.account.record = &accountRecord{Version: 1, Username: "Test"}
-	sample := cage.HostMemory{Physical: 7 << 30, Commit: 2 << 30, CommitKnown: true}
-	s.installMemorySample = func() cage.HostMemory { return sample }
+	sample := cage.ProjectMemory{Total: 32 << 30, Physical: 7 << 30, Commit: 2 << 30, Known: true}
+	s.projectMemorySample = func() cage.ProjectMemory { return sample }
 	check := func(want string) {
 		t.Helper()
 		w := setupStatus(s)
@@ -78,21 +79,96 @@ func TestProjectSetupMemoryPreflight(t *testing.T) {
 			t.Fatalf("wanted %q, got %d %s", want, w.Code, w.Body)
 		}
 	}
-	check(cage.WindowsCommitLow)
-	if w := initializationRequest(s, "install", true); w.Code != 400 || !strings.Contains(w.Body.String(), cage.WindowsCommitLow) {
+	check("系统提交余量不足")
+	if w := initializationRequest(s, "install", true); w.Code != 400 || !strings.Contains(w.Body.String(), cage.ErrProjectMemory.Error()) {
 		t.Fatalf("install: %d %s", w.Code, w.Body)
 	}
 	if _, err := os.Stat(filepath.Join(s.profile, "initialization.json")); !os.IsNotExist(err) {
 		t.Fatal("rejected installation marked as started")
 	}
 	sample.Physical, sample.Commit = 2<<30, 5<<30
-	check(cage.WindowsStartupMemoryLow)
+	check("可用物理内存不足")
 	s.setJobForTest(Job{Running: true, Kind: "start"})
 	check("")
 	s.setJobForTest(Job{})
-	sample.Physical, sample.Commit = 3<<30, 3<<30
+	sample.Physical, sample.Commit = 6656<<20, 4608<<20
 	check("")
 	if w := initializationRequest(s, "install", true); w.Code != 200 {
 		t.Fatalf("recovered: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestProjectMemorySettings(t *testing.T) {
+	s, _ := identityPair(t)
+	allocation := cage.ResourceAllocation{MemoryGiB: 2.5, CPUs: 1}
+	if err := writePrivate(cage.ResourceAllocationPath(s.configPath), allocation); err != nil {
+		t.Fatal(err)
+	}
+	s.projectMemorySample = func() cage.ProjectMemory {
+		return cage.ProjectMemory{Total: 32 << 30, Physical: 8 << 30, Commit: 4608 << 20, Known: true}
+	}
+	w := httptest.NewRecorder()
+	s.resourceStatus(w, httptest.NewRequest(http.MethodGet, "/api/environment/resources", nil))
+	var result struct {
+		Memory      float64 `json:"memory_gib"`
+		Recommended int64   `json:"recommended_memory_bytes"`
+		Error       string  `json:"resource_error"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Memory != 2.5 || result.Recommended != 2<<30 || !strings.Contains(result.Error, "尚缺 512 MiB") {
+		t.Fatalf("unexpected resource settings: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestProjectMemoryLeaseAndReconnect(t *testing.T) {
+	s, other := identityPair(t)
+	allocation := cage.ResourceAllocation{MemoryGiB: 2.5, CPUs: 1}
+	if err := writePrivate(cage.ResourceAllocationPath(s.configPath), allocation); err != nil {
+		t.Fatal(err)
+	}
+	sample := cage.ProjectMemory{Total: 32 << 30, Physical: 8 << 30, Commit: 5120 << 20, Known: true}
+	calls := 0
+	s.projectMemorySample = func() cage.ProjectMemory { calls++; return sample }
+	if err := s.projectMemoryCheck(); err != nil {
+		t.Fatal(err)
+	}
+	// The preview cannot authorize a later launch after another allocation.
+	sample.Commit--
+	for _, args := range [][]string{{"setup"}, {"vm-start"}, {"vm-start", "--reset"}, {"update-tools"}} {
+		if err := s.runCage(args...); !errors.Is(err, cage.ErrProjectMemory) || !strings.Contains(err.Error(), "2560 MiB") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	if calls != 5 {
+		t.Fatal("expected fresh samples", calls)
+	}
+	if a, err := cage.LoadResourceAllocation(s.configPath); err != nil || a != allocation {
+		t.Fatal("configuration changed on denial", a, err)
+	}
+	sample.Commit++
+	lock, err := s.projectStartup(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.projectMemorySample = func() cage.ProjectMemory { t.Fatal("sampled before lock"); return sample }
+	if f, err := other.projectStartup(false); err == nil {
+		f.Close()
+		t.Fatal("concurrent launch allowed")
+	}
+	lock.Close()
+	if err := os.MkdirAll(s.instanceDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivate(filepath.Join(s.instanceDir(), "cage-running.json"), map[string]int{"pid": os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	sample.Known = false
+	before := calls
+	f, err := s.projectStartup(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if calls != before {
+		t.Fatal("reconnect counted an existing VM twice")
 	}
 }

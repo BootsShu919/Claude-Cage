@@ -103,19 +103,10 @@ func (m HostMemory) Describe() string {
 // StartupShortfall names the observation that leaves no room for the
 // minimum guest plus the host reserve. An unknown observation never blocks.
 func (m HostMemory) StartupShortfall() error {
-	return m.startupShortfall(true)
-}
-
-// Managed projects always enforce the reserve, even for manual allocations.
-func (m HostMemory) ProjectStartupShortfall() error {
-	return m.startupShortfall(false)
-}
-
-func (m HostMemory) startupShortfall(allowManual bool) error {
 	if m.Physical > 0 && m.Physical < startupMemoryFloor {
 		// The rounded sample shown to the user cannot distinguish the
 		// boundary. Decide once here, before formatting or logging it.
-		if allowManual && m.Physical >= MinGuestMemoryGiB<<30 && m.CommitKnown && m.Commit >= startupMemoryFloor {
+		if m.Physical >= MinGuestMemoryGiB<<30 && m.CommitKnown && m.Commit >= startupMemoryFloor {
 			return fmt.Errorf("%s（%s）。%s", WindowsStartupMemoryLow, m.Describe(), WindowsManualMemoryHint)
 		}
 		return fmt.Errorf("%s（%s）", WindowsStartupMemoryLow, m.Describe())
@@ -202,6 +193,9 @@ func ConfiguredResourceLimits(configPath string) (memoryMiB, cpus int, err error
 	a, err := LoadResourceAllocation(configPath)
 	if err != nil {
 		return 0, 0, err
+	}
+	if UsesProjectMemory(configPath) {
+		return SampleProjectMemory().Limits(a)
 	}
 	return a.Limits(SampleHostMemory())
 }

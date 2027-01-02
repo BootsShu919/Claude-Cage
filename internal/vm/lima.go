@@ -936,7 +936,11 @@ func (l *Lima) Start(ctx context.Context, name string, log io.Writer) error {
 		if loadErr != nil {
 			return loadErr
 		}
-		settings.MemoryMiB, settings.CPUs, err = allocation.StartLimits(log)
+		if cage.UsesProjectMemory(configPath) {
+			settings.MemoryMiB, settings.CPUs, err = cage.SampleProjectMemory().Limits(allocation)
+		} else {
+			settings.MemoryMiB, settings.CPUs, err = allocation.StartLimits(log)
+		}
 		if err != nil {
 			return err
 		}

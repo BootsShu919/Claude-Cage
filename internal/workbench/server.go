@@ -63,7 +63,7 @@ type Server struct {
 	account                 *localAccount
 	identity                ControllerIdentity
 	guestManifest           *cage.GuestManifest
-	installMemorySample     func() cage.HostMemory
+	projectMemorySample     func() cage.ProjectMemory
 	guestUpdateRequired     bool
 	guestUpdateError        string
 	storageRecoveryError    string
@@ -672,7 +672,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	if desktopclient.RequestInitiator(r) == desktopclient.JobInitiatorSetup && localStorage && !running && !job.Running {
-		if err := s.installMemoryCheck(); err != nil {
+		if err := s.projectMemoryCheck(); err != nil {
 			view["install_memory_issue"] = err.Error()
 		}
 	}

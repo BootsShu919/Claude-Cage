@@ -19,14 +19,17 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
-func projectStartup(profile string, setup bool) (*os.File, error) {
+func (s *Server) projectStartup(setup bool) (*os.File, error) {
+	profile := s.profile
 	lease, err := storagepath.StartupLease(profile)
 	if err != nil {
 		return nil, errors.New("无法取得项目启动锁，请等待其他项目完成安装或启动后重试")
 	}
-	if err = cage.SampleHostMemory().ProjectStartupShortfall(); err != nil {
-		lease.Close()
-		return nil, err
+	if !s.vmRunning() {
+		if err = s.projectMemoryCheck(); err != nil {
+			lease.Close()
+			return nil, err
+		}
 	}
 	dir := profile
 	record, err := storagepath.ReadRecord(profile)
@@ -66,7 +69,8 @@ func (p *projectDirectory) Budget() desktopclient.ProjectBudget {
 	if disk, ok := host.FreeGiB(p.Root); ok {
 		b.FreeDisk = &disk
 	}
-	if memory, ok := cage.SampleHostMemory().GuestGiB(); ok {
+	if capacity, ok := cage.SampleProjectMemory().GuestMiB(); ok {
+		memory := capacity / 1024
 		b.GuestMemory = &memory
 	}
 	return b

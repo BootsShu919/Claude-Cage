@@ -34,6 +34,17 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 )
 
+func checkProjectMemory(cfg *limatype.LimaYAML, m cage.ProjectMemory) error {
+	if cfg == nil || cfg.Memory == nil {
+		return cage.ErrProjectMemory
+	}
+	n, err := units.RAMInBytes(*cfg.Memory)
+	if err != nil || n <= 0 {
+		return cage.ErrProjectMemory
+	}
+	return m.Check(int((n-1)>>20) + 1)
+}
+
 // Run runs args (os.Args[1:]) when they are a command Lima's libraries start
 // this executable for, as limactl would, and reports whether they were. Such
 // a command never returns: it exits.
@@ -49,6 +60,11 @@ func Run(args []string) bool {
 	}
 	var diagnosticStream *diagnostics.Stream
 	if path := os.Getenv(cage.ConfigEnv); path != "" {
+		if cage.UsesProjectMemory(path) {
+			hostagent.CheckResources = func(cfg *limatype.LimaYAML) error {
+				return checkProjectMemory(cfg, cage.SampleProjectMemory())
+			}
+		}
 		hostagent.ManageResources = func(ctx context.Context, dir string, cfg *limatype.LimaYAML, balloon driver.MemoryBalloon, read func(context.Context, string) ([]byte, error)) func() {
 			maximum, err := units.RAMInBytes(*cfg.Memory)
 			if err != nil || *cfg.OS != limatype.LINUX {

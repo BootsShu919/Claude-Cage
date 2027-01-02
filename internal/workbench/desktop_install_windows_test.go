@@ -136,10 +136,10 @@ func (lab *desktopInstallLab) install(t *testing.T, i int, name string) {
 			if !s.Job.Running {
 				// On a busy host, wait for the real startup gate. Never
 				// bypass it or stop another VM to create headroom.
-				if route == "start" && strings.Contains(s.Job.Error, cage.WindowsCommitLow) && !s.Running && time.Since(now) < 20*time.Minute {
+				if route == "start" && strings.Contains(s.Job.Error, cage.ErrProjectMemory.Error()) && !s.Running && time.Since(now) < 20*time.Minute {
 					time.Sleep(10 * time.Second)
-					if m := cage.SampleHostMemory(); m.StartupShortfall() == nil {
-						t.Log("retrying after Windows commit pressure")
+					if cage.SampleProjectMemory().Check(cage.MinGuestMemoryGiB*1024) == nil {
+						t.Log("retrying after Windows memory pressure")
 						call(route, in, nil)
 					}
 					continue

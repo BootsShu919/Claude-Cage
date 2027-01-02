@@ -24,6 +24,24 @@ type failingStartDriver struct {
 
 func (d failingStartDriver) Start(context.Context) (chan error, error) { return nil, d.err }
 
+func TestResourceDenialPrecedesDriverStart(t *testing.T) {
+	var buf bytes.Buffer
+	disabled := false
+	cause := errors.New("budget exhausted")
+	previous := CheckResources
+	t.Cleanup(func() { CheckResources = previous })
+	cfg := &limatype.LimaYAML{HostResolver: limatype.HostResolver{Enabled: &disabled}}
+	CheckResources = func(actual *limatype.LimaYAML) error {
+		assert.Assert(t, actual == cfg)
+		return cause
+	}
+	a := &HostAgent{eventEnc: json.NewEncoder(&buf), instConfig: cfg}
+	assert.ErrorIs(t, a.Run(t.Context()), cause)
+	var ev events.Event
+	assert.NilError(t, json.Unmarshal(buf.Bytes(), &ev))
+	assert.DeepEqual(t, ev.Status.Errors, []string{cause.Error()})
+}
+
 // The start command reads why the host agent ended from its last event:
 // a driver that cannot start the VM puts its error there (Claude-Cage #1653).
 func TestRunReportsWhyItExitedInTheExitingEvent(t *testing.T) {

@@ -15,6 +15,17 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+func (s *Server) usesProjectMemory() bool {
+	return s.projectMemorySample != nil || cage.UsesProjectMemory(s.configPath)
+}
+
+func (s *Server) projectMemory() cage.ProjectMemory {
+	if s.projectMemorySample != nil {
+		return s.projectMemorySample()
+	}
+	return cage.SampleProjectMemory()
+}
+
 func (s *Server) instanceDir() string {
 	if containerenv.Configured(s.profile) {
 		return filepath.Join(s.profile, "state", "container", "environment")
@@ -70,15 +81,27 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 	// A running VM already holds its memory and commit; sampling the host
 	// again would count it twice.
 	var sample cage.HostMemory
-	if !running {
-		sample = cage.SampleHostMemory()
+	var memoryMiB, cpus, recommendedMemory int
+	shareMemory, recommendedCPUs := cage.ResourceLimits()
+	if !running && s.usesProjectMemory() {
+		project := s.projectMemory()
+		memoryMiB, cpus, err = project.Limits(a)
+		auto, _, _ := project.Limits(cage.ResourceAllocation{Automatic: true})
+		recommendedMemory = auto / 1024
+	} else {
+		if !running {
+			sample = cage.SampleHostMemory()
+		}
+		memoryMiB, cpus, err = a.Limits(sample)
+		recommendedMemory = cage.AutomaticMemoryGiB(shareMemory, sample)
 	}
-	memoryMiB, cpus, err := a.Limits(sample)
 	memory := float64(memoryMiB) / 1024
 	allocationError := ""
 	if err != nil {
 		allocationError = err.Error()
-		memory, cpus = a.MemoryGiB, a.CPUs
+		if memoryMiB == 0 {
+			memory, cpus = a.MemoryGiB, a.CPUs
+		}
 	} else if a.Automatic && !running {
 		// The form still needs the minimum valid allocation. Show why it
 		// cannot start when even that minimum would consume the host reserve.
@@ -87,8 +110,6 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	maxMemory, maxCPUs := cage.ManualResourceLimits()
-	shareMemory, recommendedCPUs := cage.ResourceLimits()
-	recommendedMemory := cage.AutomaticMemoryGiB(shareMemory, sample)
 	maximum, configuredCPUs, configuredDiskBytes := s.configuredInstanceResources()
 	var observation *cage.ResourceStatus
 	status, err := cage.ReadResourceStatus(s.instanceDir())
@@ -207,10 +228,11 @@ func (s *Server) applyResources(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if _, _, err := allocation.Limits(cage.HostMemory{}); err != nil {
+		targetMiB, _, err := allocation.Limits(cage.HostMemory{})
+		if err != nil {
 			return err
 		}
-		_, _, configuredDiskBytes := s.configuredInstanceResources()
+		currentBytes, _, configuredDiskBytes := s.configuredInstanceResources()
 		storageProbeDir := filepath.Dir(s.configPath)
 		if st, statErr := os.Stat(s.instanceDir()); statErr == nil && st.IsDir() {
 			storageProbeDir = s.instanceDir()
@@ -221,6 +243,11 @@ func (s *Server) applyResources(w http.ResponseWriter, r *http.Request) {
 		}
 		targetDiskBytes := int64(targetDiskGiB) << 30
 		if s.vmRunning() {
+			if extra := targetMiB - int(currentBytes>>20); !allocation.Automatic && extra > 0 && s.usesProjectMemory() {
+				if err := s.projectMemory().CheckIncrease(extra); err != nil {
+					return err
+				}
+			}
 			if err := s.stopEnvironment(); err != nil {
 				return err
 			}

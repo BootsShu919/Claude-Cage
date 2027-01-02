@@ -315,8 +315,9 @@ func (s *Server) runEnvironmentMonitorTick(skipped, healthFailures *int) {
 
 func (s *Server) runCage(args ...string) error {
 	boot := len(args) > 0 && args[0] == "vm-start"
-	if (boot || len(args) == 1 && args[0] == "setup") && storagepath.Managed(s.profile) {
-		lease, err := projectStartup(s.profile, !boot)
+	setup := len(args) == 1 && args[0] == "setup"
+	if (boot || setup || len(args) == 1 && args[0] == "update-tools") && storagepath.Managed(s.profile) {
+		lease, err := s.projectStartup(setup)
 		if err != nil {
 			return err
 		}
@@ -381,6 +382,9 @@ func (s *Server) runCage(args ...string) error {
 		// CLI failures can include the original QEMU stderr before a generic
 		// "Failed to start base VM" footer. Surface that reason in job.error.
 		output := s.jobs.snapshot().Log
+		if strings.Contains(output, cage.ErrProjectMemory.Error()) {
+			return usererror.New(action, cage.ErrProjectMemory.Error(), "请查看操作详情，释放内存后重试。", err)
+		}
 		if strings.Contains(output, cage.WindowsStartupMemoryLow) {
 			hint := "请关闭占用内存的应用，释放内存后重试。"
 			if strings.Contains(output, cage.WindowsManualMemoryHint) {
@@ -540,6 +544,11 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 			return err
 		}
 		if err := cage.ValidateProfileLimaSocketPaths(s.profile); err != nil {
+			return err
+		}
+	}
+	if !reconnectContainer && s.usesProjectMemory() && !s.vmRunning() {
+		if err := s.projectMemoryCheck(); err != nil {
 			return err
 		}
 	}

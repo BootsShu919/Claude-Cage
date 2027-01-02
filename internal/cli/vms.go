@@ -12,6 +12,7 @@ import (
 
 	"github.com/docker/go-units"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
@@ -77,7 +78,7 @@ func (e *app) stopCmd(ctx context.Context, args []string) int {
 // was denied during inspection we did not start anything to clean up.
 func (e *app) startVM(ctx context.Context, b vm.Backend, name string, log io.Writer) error {
 	err := b.Start(ctx, name, log)
-	if err != nil && ctx.Err() == nil && !errors.Is(err, vm.ErrStartPending) && !errors.Is(err, vm.ErrProcessAccessDenied) {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, vm.ErrStartPending) && !errors.Is(err, vm.ErrProcessAccessDenied) && !errors.Is(err, cage.ErrProjectMemory) {
 		if stopErr := b.Stop(ctx, name); stopErr != nil {
 			err = errors.Join(err, fmt.Errorf("stopping VM '%s' failed, it may still be running: %w", name, stopErr))
 		}

@@ -455,6 +455,11 @@ func (a *HostAgent) Run(ctx context.Context) (err error) {
 		defer dnsServer.Shutdown()
 	}
 
+	if CheckResources != nil {
+		if err := CheckResources(a.instConfig); err != nil {
+			return err
+		}
+	}
 	errCh, err := a.driver.Start(ctx)
 	if err != nil {
 		return err

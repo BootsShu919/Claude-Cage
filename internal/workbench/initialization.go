@@ -12,20 +12,19 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestos"
-	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
-// Match projectStartup's minimum before recording an installation. The
-// startup lease still rechecks the live budget immediately before launch.
-func (s *Server) installMemoryCheck() error {
-	if !storagepath.Managed(s.profile) {
+// Preflight is advisory until repeated under the pool startup lease.
+func (s *Server) projectMemoryCheck() error {
+	if !s.usesProjectMemory() {
 		return nil
 	}
-	sample := s.installMemorySample
-	if sample == nil {
-		sample = cage.SampleHostMemory
+	a, err := cage.LoadResourceAllocation(s.configPath)
+	if err != nil {
+		return err
 	}
-	return sample().ProjectStartupShortfall()
+	_, _, err = s.projectMemory().Limits(a)
+	return err
 }
 
 func (s *Server) writeInitialization(r *http.Request, record initializationRecord) error {
@@ -283,7 +282,7 @@ func (s *Server) initialization(w http.ResponseWriter, r *http.Request) {
 	case "install":
 		if state.Required {
 			if !s.vmRunning() {
-				if err = s.installMemoryCheck(); err != nil {
+				if err = s.projectMemoryCheck(); err != nil {
 					break
 				}
 			}

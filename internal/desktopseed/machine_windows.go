@@ -13,9 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/lima-vm/lima/v2/pkg/iso9660util"
 )
@@ -34,9 +36,7 @@ func (b *Builder) command(ctx context.Context, exe string, args ...string) *exec
 }
 
 func (b *Builder) run(ctx context.Context, phase, target, audit string) ([]byte, error) {
-	if n, ok := host.WindowsCommitAvailable(); !ok || n < 1800<<20 || host.MemoryPressure() {
-		return nil, errors.New("公共模板构建内存不足，请释放内存后重试")
-	}
+	const memoryMiB = 768
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Minute)
 	defer cancel()
 	fmt.Fprintln(b.Log, "Desktop template:", phase)
@@ -86,7 +86,7 @@ func (b *Builder) run(ctx context.Context, phase, target, audit string) ([]byte,
 	}
 	defer os.Remove(path(sys))
 	args := []string{"-name", "cage-template-" + phase, "-machine", "q35,kernel-irqchip=off", "-accel", "whpx", "-cpu", "qemu64",
-		"-m", "768", "-smp", "2", "-display", "none", "-monitor", "none", "-no-reboot", "-serial", "file:" + phase + ".boot", "-serial", "file:" + phase + ".log",
+		"-m", strconv.Itoa(memoryMiB), "-smp", "2", "-display", "none", "-monitor", "none", "-no-reboot", "-serial", "file:" + phase + ".boot", "-serial", "file:" + phase + ".log",
 		"-qmp", "stdio", "-netdev", "hubport,id=isolated,hubid=0", "-device", "virtio-net-pci,netdev=isolated,mac=52:54:00:ab:00:01",
 		"-drive", "file=" + sys + ",if=virtio,format=qcow2", "-drive", "file=payload.tar,if=virtio,readonly=on,format=raw",
 		"-drive", "file=" + iso + ",media=cdrom,readonly=on,format=raw"}
@@ -103,6 +103,9 @@ func (b *Builder) run(ctx context.Context, phase, target, audit string) ([]byte,
 		return nil, err
 	}
 	defer in.Close()
+	if err = cage.SampleProjectMemory().Check(memoryMiB); err != nil {
+		return nil, err
+	}
 	if err = cmd.Start(); err != nil {
 		return nil, err
 	}

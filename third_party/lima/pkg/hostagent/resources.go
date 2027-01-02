@@ -16,6 +16,10 @@ import (
 	"github.com/lima-vm/lima/v2/pkg/sshutil"
 )
 
+// CheckResources lets the embedding application recheck the final VM size
+// after image preparation and immediately before starting the driver.
+var CheckResources func(*limatype.LimaYAML) error
+
 // ManageResources is an optional embedding hook. It starts after the driver and
 // stops before it. Guest observations use the existing private SSH transport.
 var ManageResources func(context.Context, string, *limatype.LimaYAML, driver.MemoryBalloon, func(context.Context, string) ([]byte, error)) func()
