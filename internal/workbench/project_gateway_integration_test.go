@@ -589,7 +589,22 @@ func TestProjectGatewayExecutable(t *testing.T) {
 	}
 	// Reopening a stopped project can leave only an idle controller at update.
 	projectCount++ // C was restored above.
-	selectProject(a, false)
+	reopened := selectProject(a, false)
+	if reopened.InstanceID != old.InstanceID || reopened.ConnectionID == again.ConnectionID {
+		t.Fatal("reopening A lost its identity or retained its old connection")
+	}
+	// Reopening the same project must not revive pending reads or commands.
+	for _, stale := range []string{old.ConnectionID, other.ConnectionID, previous.ConnectionID, again.ConnectionID} {
+		c.ConnectionID = stale
+		call("terminals", nil, nil, 409)
+		call("stop", map[string]string{}, nil, 409)
+	}
+	c.ConnectionID = reopened.ConnectionID
+	var account accountView
+	call("account", nil, &account, 200)
+	if account.Unlocked || account.Username != "Test-A" {
+		t.Fatal("reopened project did not retain its locked account")
+	}
 	if !list().Projects[0].ServiceRunning {
 		t.Fatal("expected idle project controller")
 	}

@@ -88,10 +88,25 @@ func TestP85OfflinePair(t *testing.T) {
 		user := strings.ReplaceAll(name, "-", "")
 		p, e := guestprofile.Create(s.profile, guestprofile.Options{Hostname: name, Username: user, BrowserUsername: user + "browser"})
 		labCheck(t, e)
-		cfg := cage.Config{GuestProfile: p}
+		cfg := cage.DefaultConfig()
+		cfg.GuestProfile = p
+		// B restarts while A stays live. Replay an interrupted component
+		// update on the private disk, without installing Claude Code.
 		setup := cfg.CloneChecks() + "\ncd \"$HOME\"\nif [[ ! -f /var/lib/p7-owner ]]; then\n" + cfg.ProjectSetupScript() + `
+hostname > "$HOME/project-marker"
+sudo touch /etc/workbench/components.updating
+else
+test -f /etc/workbench/components.updating
+(
+` + cfg.ProjectStartScript() + `
+)
+test ! -e /etc/workbench/components.updating
+grep -Fq '"revision":"` + cage.RequiredGuestManifest().Revision + `"' /etc/workbench/components.json
+test -x /usr/local/libexec/project-code
 fi
+test "$(cat "$HOME/project-marker")" = "$(hostname)"
 test ! -e "$HOME/.claude"
+test ! -e "$HOME/.local/bin/claude"
 sudo -H -u ` + user + `browser bash -ec 'cd "$HOME"; timeout 50 firefox-esr --headless --screenshot "$HOME/check.png" about:blank; test -s "$HOME/check.png"'
 sudo systemd-run --unit=p85-tick /bin/bash -ec 'while true; do echo "P85_TICK $(hostname)" >/dev/ttyS1; sleep 1; done'
 `
