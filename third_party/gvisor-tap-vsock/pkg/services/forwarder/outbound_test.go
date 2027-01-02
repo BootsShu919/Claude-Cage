@@ -46,3 +46,29 @@ func TestDialRequiresCurrentPolicyBeforeForwarding(t *testing.T) {
 		})
 	}
 }
+
+func TestUDPHostDNSBinding(t *testing.T) {
+	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	dst := server.LocalAddr().(*net.UDPAddr).AddrPort()
+	d := udpDialer(dst)
+	local, ok := d.LocalAddr.(*net.UDPAddr)
+	if !ok || !local.IP.Equal(net.IPv4(127, 0, 0, 1)) || local.Port != 0 {
+		t.Fatalf("expected explicit loopback bind on a dynamic port, got %v", d.LocalAddr)
+	}
+	if udpDialer(netip.MustParseAddrPort("192.0.2.1:53")).LocalAddr != nil {
+		t.Fatal("unexpected source override for non-loopback")
+	}
+	allow := types.Outbound(func(n string, addr netip.AddrPort) bool { return n == "udp" && addr == dst })
+	conn, err := dialAllowed(allow, "udp", dst, d.DialContext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if conn.RemoteAddr().String() != dst.String() || !conn.LocalAddr().(*net.UDPAddr).IP.IsLoopback() {
+		t.Fatalf("unexpected UDP route %v -> %v", conn.LocalAddr(), conn.RemoteAddr())
+	}
+}

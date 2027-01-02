@@ -90,3 +90,17 @@ go test -p 1 -v -count=1 -timeout 13m -run '^TestP85OfflinePair$' ./internal/wor
 本轮复用 [P6 跨项目访问证据](p6-validation.md) 与 [P8 双机与启停证据](p8-acceptance.md)。未对正式安装包执行跨机覆盖升级。真实账号对话、权威 DNS 观测和长时间压力测试仍不计入本次结论。
 
 以上是 Windows 隔离项目的验收范围。启用共享环境、插件、其他宿主平台或通用文件传输之前，需另行补其专属边界测试。
+
+## S6.1 Windows hostagent 动态 UDP 端口
+
+基于 `155aef0a`，在独立用户目录用封存模板分别启动修改前后的测试虚拟机。仅测试构建记录 UDP 创建调用栈，修复后另记本地地址和对端。按进程号、端口和时间与 Windows 端点表比对，未在发布代码加入跟踪。
+
+- **来源**。客机 LIMADNS 将项目 DNS 请求送到网关。Lima 的 [hostagent](../third_party/lima/pkg/hostagent/hostagent.go) 在 `127.0.0.1` 注册项目 DNS 服务，[usernet](../third_party/lima/pkg/networks/usernet/gvproxy.go) 按地址、协议和端口放行。gVisor 为不同来源建立已连接的 UDP 套接字，连接跟踪的空闲超时为 90 秒。改动前观察到的 47 个通配地址端口全部匹配这一转发调用栈。
+- **收紧绑定**。[转发器](../third_party/gvisor-tap-vsock/pkg/services/forwarder/udp.go) 对目标为 `127.0.0.1` 的 UDP 拨号显式绑定本地回环，保留动态端口、对端约束和拨号前后的策略检查。修改后 45 个临时端口全部匹配本进程 DNS 的回环地址与端口，Windows 采样未见通配绑定。未修改宿主防火墙、代理和项目配置。
+- **复测方法**。客机开 4 个不同源端口向项目 DNS 查询。仅对已核对归属的新端口，从回环其他端口、宿主虚拟网卡和 WSL2 NAT 独立地址发送无敏感内容的标记。用独立对照套接字确认入站路径，另核对正常回环 DNS 有应答。两版均未观察到标记进入客机，外部 DNS 查询未获应答，4 条流复查均正常。修改后跟踪的 4 个端口在首次观察后约 90–98 秒消失，停止后测试进程及其 UDP 端点归零。
+- **回归**。从仓库根目录显式运行下列命令以覆盖两个嵌套模块。Windows 五个包通过，顶层用例 192 通过、68 跳过、0 失败。另用独立 Mihomo 和代理夹具补跑 `TestProjectProxyDNSIsolation`、`TestPublicDNSProxyOutage`，在 WSL2 补跑 Windows 跳过的 `TestDNSRecords`、`TestNamesAnswered`，均通过。
+- **范围**。外部视角为 WSL2 NAT 独立 IPv4 网络。未从另一台物理电脑或公网发包。回环端口仍能由宿主本地程序访问。本项不覆盖权威 DNS 泄漏验证。
+
+```sh
+go test -count=1 github.com/containers/gvisor-tap-vsock/pkg/services/forwarder github.com/lima-vm/lima/v2/pkg/networks/usernet github.com/lima-vm/lima/v2/pkg/hostagent/dns ./internal/limaembed ./internal/cage
+```

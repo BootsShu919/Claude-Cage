@@ -47,7 +47,7 @@ func UDP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mute
 		}
 
 		p, _ := NewUDPProxy(&autoStoppingListener{underlying: gonet.NewUDPConn(&wq, ep)}, func() (net.Conn, error) {
-			return dialAllowed(outbound, "udp", target, (&net.Dialer{}).DialContext)
+			return dialAllowed(outbound, "udp", target, udpDialer(target).DialContext)
 		})
 		go func() {
 			p.Run()
@@ -58,4 +58,14 @@ func UDP(s *stack.Stack, nat map[tcpip.Address]tcpip.Address, natLock *sync.Mute
 			ep.Close()
 		}()
 	})
+}
+
+func udpDialer(target netip.AddrPort) *net.Dialer {
+	d := &net.Dialer{}
+	// Keep the hostagent DNS client bound to loopback. On Windows an
+	// implicit UDP bind shows up on all interfaces even for a local peer.
+	if target.Addr().Unmap() == netip.AddrFrom4([4]byte{127, 0, 0, 1}) {
+		d.LocalAddr = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	}
+	return d
 }
