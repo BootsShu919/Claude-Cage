@@ -104,7 +104,7 @@ Project commands share their current folder. Management commands do not.
 
 func main() {
 	if trialBuild == "yes" && !trialProfile() {
-		fmt.Fprintln(os.Stderr, "P6 试用版仅支持独立试用目录")
+		fmt.Fprintln(os.Stderr, "试用版仅支持独立试用目录")
 		os.Exit(2)
 	}
 	defer func() {

@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $PSScriptRoot 'resources\cage.exe'
-if (!(Test-Path -LiteralPath $exe)) { throw '请从解压后的 P6 试用包执行向导。' }
+if (!(Test-Path -LiteralPath $exe)) { throw '请从解压后的试用包执行向导。' }
 function Invoke-TrialMigration([string[]]$Arguments) {
     $result = & $exe project-migrate @Arguments
     if ($LASTEXITCODE -ne 0) { throw '无法继续。请核对项目已停止、目录授权和空间。如果上次操作中断，请用 -Action Recover 检查。' }
@@ -17,7 +17,7 @@ $mode = $env:CAGE_P6_TRIAL
 try {
     $env:CAGE_P6_TRIAL = 'trial'
     $env:CLAUDE_CAGE_CONFIG = Join-Path $env:USERPROFILE '.cg6-try\config.json'
-    Write-Host "只处理 P6 独立试用数据。请先停止项目并退出试用窗口。"
+    Write-Host "只处理独立试用数据。请先停止项目并退出试用窗口。"
     if ($Action -eq 'Move') {
         $dir = Read-Host '试用版原共享环境中已登记的项目文件夹绝对路径'
         $name = Read-Host '新隔离项目名称'
