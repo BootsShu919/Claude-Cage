@@ -104,3 +104,32 @@ go test -p 1 -v -count=1 -timeout 13m -run '^TestP85OfflinePair$' ./internal/wor
 ```sh
 go test -count=1 github.com/containers/gvisor-tap-vsock/pkg/services/forwarder github.com/lima-vm/lima/v2/pkg/networks/usernet github.com/lima-vm/lima/v2/pkg/hostagent/dns ./internal/limaembed ./internal/cage
 ```
+
+## S6.2 权威 DNS 与 Windows 网络流量联合验收
+
+基于 `38a48860`，独立 WHPX 双机、两个专用测试节点和真实 Mihomo。两轮均通过。未发现需要修改产品代码的 DNS 回落或项目串用。S2.4 与 S5 记录的权威观测缺口在以下范围内已补测。
+
+### 方法与结果
+
+1. 两个项目从独立磁盘启动，确认运行 ID、配置、已批准的公网 IPv4 和代理端口均不同。每次停用一侧只停止该测试项目的 Mihomo。第一轮按 A、B 顺序停止再按 A、B 顺序恢复，第二轮顺序反转。每次恢复要求仍为原虚拟机和原出口版本，网关生成新报告、代次递增、11 项关键检查通过。两个项目的代理入口主机相同，最终出口不同。
+2. 使用 [dnscheck.tools 的权威查询观察功能](https://dnscheck.tools/help)。每轮重新生成随机标识，按阶段、项目、查询路径区分完整域名。先打开实时观察，再做独立对照。每轮开始、五个阶段及结束各一次对照，末次客机检测后继续观察至少 8 秒。两轮 14 个对照全部命中，观察连接未中断。测试名不含用户、项目、代理配置或业务域名。
+3. 每个阶段从两台客机分别执行系统 IPv4 解析、公共 UDP 53 直接查询和 HTTPS 出口核对。使用独立测试构建记录网关判定、DoH 连接和 hostagent 网络写入元数据。用 Windows TCP 连接表的双向端口、进程号和项目归属核对代理链路，另采样 UDP 端点。未在交付程序加入采集逻辑。
+4. 第二轮在测试代理刚停止时额外查询，不等待网关关闭。两次请求进入时网关还显示开放，均未取得 DoH 连接、未解析成功，随后网关关闭。权威侧均无命中。
+
+| 观测项 | 结果 |
+| --- | --- |
+| 正常、单侧健康和恢复后 | 12/12 命中权威记录，全部关联到本项目的回环代理及实际写入，HTTPS 出口与登记一致 |
+| 网关已关闭 | 8/8 解析失败，DNS 拒绝计数增加，HTTPS 失败，权威侧 0 命中 |
+| 代理刚停、网关尚未关闭 | 2/2 解析失败，权威侧 0 命中 |
+| 直接查询公共 UDP 53 | 20/20 无响应，UDP 拒绝计数增加，权威侧 0 命中 |
+| 宿主观测 | 243 轮采样，最大间隔 824 毫秒。两台运行期 hostagent 记录的 3,225 次写入均指向回环，未观察到测试进程 UDP 非回环端点 |
+
+权威侧识别的是递归解析器。[IPv4](https://www.cloudflare.com/ips-v4) 和 [IPv6](https://www.cloudflare.com/ips-v6) 地址均落在 Cloudflare 公布的网段，未见 EDNS Client Subnet。递归地址可以在项目间共享。判断项目隔离还需核对上述端口归属和实际出口。
+
+### 结论边界
+
+Windows 控制服务与 Mihomo 有直连基础设施 DoH 端点的 TCP 443 连接，另一个远程目标经独立解析确认是两套测试代理的共同入口。节点解析的设计见 [NodeResolvers](../internal/managedproxy/store.go) 和 [节点解析实现](../internal/managedproxy/route_interface.go)。运营方仍可能看到宿主出口。没有解密其他进程的 HTTPS，无法逐条确定其中的查询内容。
+
+本轮使用进程写入记录、系统端点采样和权威实时记录。系统采样可能错过短连接，不能替代网卡全量抓包。结论限于本轮客机系统解析、UDP 53 直连和两个测试出口，未覆盖任意应用自带 DoH、物理断网或网卡切换。没有为验证而改变宿主 DNS、路由、防火墙或现用项目。
+
+五个相关包的专项回归中，25 个顶层测试通过。默认跳过的 `TestCoreSourceNodeDNSIsolation` 和 `TestDNSRecords` 分别在独立 Mihomo 和 WSL2 中补测通过。`TestProjectProxyDNSIsolation` 和 `TestPublicDNSProxyOutage` 也通过。两台测试机正常停止，独立磁盘检查通过。
