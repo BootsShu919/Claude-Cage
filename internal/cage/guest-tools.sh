@@ -105,6 +105,7 @@ cage_download_tool() (
       rm -f "$part"
       rm -rf "$part.ranges"
       if [ "$url" != "$upstream" ]; then
+        status=1
         echo 'Mirror checksum mismatch; retrying from the official source.' >&2
         continue
       fi
@@ -142,17 +143,18 @@ cage_cache_claude() (
   set -euo pipefail
   local arch="$1" wanted="$2" package metadata integrity checksum url cache
   case "$arch" in arm64) package=claude-code-linux-arm64 ;; amd64) package=claude-code-linux-x64 ;; esac
-  metadata="$(npm view --registry=https://registry.npmjs.org "@anthropic-ai/$package@$wanted" dist --json </dev/null)"
-  integrity="$(printf '%s' "$metadata" | jq -er '.integrity | select(startswith("sha512-"))')"
-  checksum="$(printf '%s' "${integrity#sha512-}" | base64 -d | od -An -v -tx1 | tr -d ' \n')"
-  [[ "$checksum" =~ ^[0-9a-f]{128}$ ]]
-  url="$(printf '%s' "$metadata" | jq -er '.tarball | select(startswith("https://registry.npmjs.org/"))')"
+  # Conditional callers suppress Bash errexit even inside nested functions.
+  metadata="$(npm view --registry=https://registry.npmjs.org "@anthropic-ai/$package@$wanted" dist --json </dev/null)" || return $?
+  integrity="$(printf '%s' "$metadata" | jq -esr 'select(length == 1) | .[0].integrity | select(startswith("sha512-"))')" || return $?
+  checksum="$(printf '%s' "${integrity#sha512-}" | base64 -d | od -An -v -tx1 | tr -d ' \n')" || return $?
+  [[ "$checksum" =~ ^[0-9a-f]{128}$ ]] || return 1
+  url="$(printf '%s' "$metadata" | jq -er '.tarball | select(startswith("https://registry.npmjs.org/"))')" || return $?
   cache="$HOME/.cache/tool-downloads/$checksum"
-  mkdir -p "$cache"
-  exec 9>"$cache/lock"
-  flock -w 60 9
+  mkdir -p "$cache" || return $?
+  exec 9>"$cache/lock" || return $?
+  flock -w 60 9 || return $?
   local mirror="https://cdn.npmmirror.com/packages/%40anthropic-ai/$package/$wanted/$package-$wanted.tgz"
-  cage_download_tool "$url" "$checksum" "$cache/$package.tgz" sha512sum "$mirror"
+  cage_download_tool "$url" "$checksum" "$cache/$package.tgz" sha512sum "$mirror" || return $?
   npm cache add --offline --ignore-scripts "$cache/$package.tgz" </dev/null
 )
 
@@ -306,9 +308,9 @@ cage_install_claude_npm() (
 cage_install_tool() (
   set -euo pipefail
   if [ "$1" = claude ]; then
-    mkdir -p -m 700 "$HOME/.cache/workbench/claude-install"
-    exec 8<"$HOME/.cache/workbench/claude-install"
-    flock 8
+    mkdir -p -m 700 "$HOME/.cache/workbench/claude-install" || exit $?
+    exec 8<"$HOME/.cache/workbench/claude-install" || exit $?
+    flock 8 || exit $?
     # Keep the lock in this supervisor. Neither npm nor its descendants may
     # retain it after the synchronous install step finishes.
     (exec 8<&-; cage_install_tool_package "$@")
@@ -352,7 +354,7 @@ cage_install_tool_package() {
       # Resolve at installation/update time, then keep that exact version for
       # both the integrity-checked native cache and the npm installation.
       export npm_config_fetch_retries=3 npm_config_fetch_timeout=120000
-      wanted="$(npm view --registry=https://registry.npmjs.org @anthropic-ai/claude-code@latest version --json </dev/null | jq -er 'select(type == "string") | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))')"
+      wanted="$(npm view --registry=https://registry.npmjs.org @anthropic-ai/claude-code@latest version --json </dev/null | jq -esr 'select(length == 1) | .[0] | strings | select(test("\\A[0-9]+\\.[0-9]+\\.[0-9]+\\z"))')" || return $?
       if command -v claude >/dev/null; then current="$(DISABLE_AUTOUPDATER=1 claude --version | cage_tool_version)" || current=''; fi
       ;;
     *) echo 'Unknown Cage tool.' >&2; exit 2 ;;
@@ -364,7 +366,7 @@ cage_install_tool_package() {
       [[ "$(readlink -f -- "$(command -v claude)")" == "$(cd "$claude_package" && pwd -P)/"* ]]; then
       if [ "${current#v}" = "$wanted" ] && [ -d "$HOME/.cache/workbench/claude-install/pending" ]; then
         cage_install_claude_npm "$wanted"
-        exit 0
+        exit $?
       fi
       # An identical download in the cache does not prove who installed
       # this copy. Only set up a launcher as part of an actual npm install.
@@ -375,21 +377,21 @@ cage_install_tool_package() {
   fi
   if [ "$tool" = claude ]; then
     export npm_config_fetch_retries=3 npm_config_fetch_timeout=120000
-    cage_cache_claude "$arch" "$wanted"
+    cage_cache_claude "$arch" "$wanted" || return $?
     if [ "${CAGE_SETUP_PROGRESS:-}" = 1 ]; then echo "Installing Claude Code..."; fi
     cage_install_claude_npm "$wanted"
-    exit 0
+    exit $?
   fi
   local cache="$HOME/.cache/tool-downloads/$checksum"
-  mkdir -p "$cache"
+  mkdir -p "$cache" || return $?
   # First setup and maintenance can both reach this helper in a Linux guest.
-  exec 9>"$cache/lock"
-  flock -w 60 9
+  exec 9>"$cache/lock" || return $?
+  flock -w 60 9 || return $?
   if [ "$tool" = mise ]; then
     cage_install_mise "$wanted" "$arch" "$url" "$checksum" "$cache"
     exit $?
   fi
-  cage_download_tool "$url" "$checksum" "$cache/$artifact" sha256sum "$mirror"
+  cage_download_tool "$url" "$checksum" "$cache/$artifact" sha256sum "$mirror" || return $?
   if [ "${CAGE_SETUP_PROGRESS:-}" = 1 ]; then printf 'Installing %s...\n' "$tool"; fi
   cage_apt_get install -y --no-install-recommends "$cache/$artifact" -o Acquire::Retries=3
 }

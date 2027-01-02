@@ -45,18 +45,23 @@ func TestStreamPreservesManagedProducerSeverity(t *testing.T) {
 	}
 }
 
-func TestGuestRunnerDistinguishesRequestedStopFromFailure(t *testing.T) {
+func guestRunnerPython(t *testing.T) string {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("Linux guest process contract")
 	}
+	if path, err := exec.LookPath("python3"); err == nil {
+		return path
+	}
 	python, err := exec.Command("uv", "python", "find").Output()
 	if err != nil {
-		path, lookErr := exec.LookPath("python3")
-		if lookErr != nil {
-			t.Skip("Python unavailable")
-		}
-		python = []byte(path)
+		t.Skip("Python unavailable")
 	}
+	return strings.TrimSpace(string(python))
+}
+
+func TestGuestRunnerDistinguishesRequestedStopFromFailure(t *testing.T) {
+	interpreter := guestRunnerPython(t)
 	for _, tc := range []struct {
 		name, child    string
 		stop, closeLog bool
@@ -89,7 +94,6 @@ signal.pause()`, true, true, 0},
 			// interpreters, and a timeout would report exit -1 instead of the result.
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			interpreter := strings.TrimSpace(string(python))
 			cmd := exec.CommandContext(ctx, interpreter, runner, interpreter, "-c", tc.child)
 			out, err := cmd.StdoutPipe()
 			if err != nil {

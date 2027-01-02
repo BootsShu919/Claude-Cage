@@ -369,6 +369,15 @@ func TestClaudeNativeCacheUsesGuestArchitectureAndIntegrity(t *testing.T) {
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq unavailable")
 	}
+	t.Run("unsupported architecture", func(t *testing.T) {
+		cmd := exec.Command("bash", "-c", ToolInstallPrelude()+`dpkg() { echo unsupported; }
+npm() { exit 90; }
+cage_install_tool claude`)
+		cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "support arm64 and amd64") {
+			t.Fatalf("unexpected architecture result: %v %s", err, out)
+		}
+	})
 	for _, arch := range []string{"arm64", "amd64"} {
 		t.Run(arch, func(t *testing.T) {
 			dir := t.TempDir()
@@ -409,6 +418,7 @@ view)
   test "$3" = "@anthropic-ai/$TEST_PACKAGE@9.8.7" || exit 91
   printf '{"integrity":"sha512-%s","tarball":"https://registry.npmjs.org/%s.tgz"}' "$TEST_INTEGRITY" "$TEST_PACKAGE";;
 cache)
+  printf attempted > "$HOME/cache-attempt"
   test "$2 $3 $4" = 'add --offline --ignore-scripts' || exit 92
   test "$(cat "$5")" = native-package || exit 93
   printf cached > "$HOME/cached";;
@@ -448,6 +458,25 @@ esac
 			prelude := strings.ReplaceAll(ToolInstallPrelude(), "/proc/cpuinfo", `"$HOME/cpuinfo"`)
 			cmd := exec.Command("bash", "-c", prelude+"cage_install_tool claude")
 			cmd.Env = append(os.Environ(), "HOME="+dir, "PATH="+dir+":"+os.Getenv("PATH"), "TEST_ARCH="+arch, "TEST_PACKAGE="+packageName, "TEST_INTEGRITY="+base64.StdEncoding.EncodeToString(hash[:]))
+			t.Run("wrong native hash", func(t *testing.T) {
+				home := t.TempDir()
+				bad := exec.Command("bash", "-c", prelude+"cage_install_tool claude || exit $?")
+				bad.Env = append(cmd.Env, "HOME="+home, "TEST_INTEGRITY="+base64.StdEncoding.EncodeToString(make([]byte, sha512.Size)))
+				out, err := bad.CombinedOutput()
+				if err == nil || !strings.Contains(string(out), "checksum mismatch") {
+					t.Fatalf("native hash was not rejected: %v %s", err, out)
+				}
+				if _, err := os.Stat(filepath.Join(home, "cache-attempt")); !os.IsNotExist(err) {
+					t.Fatal("unverified package reached npm cache")
+				}
+			})
+			cache := filepath.Join(dir, ".cache", "tool-downloads", fmt.Sprintf("%x", hash))
+			if err := os.MkdirAll(cache, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(cache, packageName+".tgz"), []byte("bad cache"), 0600); err != nil {
+				t.Fatal(err)
+			}
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%v %s", err, out)
 			}
@@ -492,7 +521,7 @@ func TestClaudeLatestResolutionPreservesNewerInstallAndRejectsBadMetadata(t *tes
 	if _, err := exec.LookPath("jq"); err != nil {
 		t.Skip("jq unavailable")
 	}
-	for _, metadata := range []string{`"9.8.7"`, `"latest"`, `{}`, `"9.8.7;touch bad"`, `null`} {
+	for _, metadata := range []string{`"9.8.7"`, `"latest"`, `{}`, `"9.8.7;touch bad"`, `null`, `"9.8.7" null`, `"9.8.7\n"`} {
 		t.Run(metadata, func(t *testing.T) {
 			dir := t.TempDir()
 			// Exercise the real installation entry point. Resolving latest is
@@ -790,14 +819,16 @@ func TestPinnedToolInstallerRejectsWrongHashBeforeInstalling(t *testing.T) {
 		}
 	}
 	installed := filepath.Join(dir, "installed")
-	cmd := exec.Command("bash", "-c", ToolInstallPrelude()+"\ncage_install_tool code-server")
-	cmd.Env = append(os.Environ(), "HOME="+dir, "PATH="+dir+":"+os.Getenv("PATH"), "AUDIT_INSTALL="+installed)
-	out, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(out), "checksum mismatch") {
-		t.Fatalf("changed download accepted: %v %s", err, out)
-	}
-	if _, err := os.Stat(installed); !os.IsNotExist(err) {
-		t.Fatal("installer ran before verifying the artifact")
+	for _, call := range []string{"cage_install_tool code-server", "cage_install_tool code-server || exit $?"} {
+		cmd := exec.Command("bash", "-c", ToolInstallPrelude()+"\n"+call)
+		cmd.Env = append(os.Environ(), "HOME="+dir, "PATH="+dir+":"+os.Getenv("PATH"), "AUDIT_INSTALL="+installed)
+		out, err := cmd.CombinedOutput()
+		if _, statErr := os.Stat(installed); !os.IsNotExist(statErr) {
+			t.Fatalf("%s invoked installer before verifying the artifact", call)
+		}
+		if err == nil || !strings.Contains(string(out), "checksum mismatch") {
+			t.Fatalf("%s did not reject changed download: %v %s", call, err, out)
+		}
 	}
 }
 

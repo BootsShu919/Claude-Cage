@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -237,24 +236,15 @@ func checkLogLink(t *testing.T, link func(*testing.T, string, string)) {
 }
 
 func TestGuestRunnerSharesRedactionAndExitStatus(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("guest runner executes on Linux; POSIX shell fixture")
-	}
-	if _, err := exec.LookPath("uv"); err != nil {
-		t.Skip("uv unavailable")
-	}
-	// CI runs this fixture as an ordinary user; setup-uv's inherited cache
-	// can belong to the root account that installed the build dependencies.
-	t.Setenv("UV_CACHE_DIR", t.TempDir())
+	python := guestRunnerPython(t)
 	script := filepath.Join(t.TempDir(), "runner.py")
-	_ = os.WriteFile(script, []byte(GuestRunner()), 0600)
-	cmd := exec.Command("uv", "run", "--no-project", "python", script, "/bin/sh", "-c", `printf 'Cookie: one=first-secret; two=second-secret\nhttps://user:pass@example.com/secret\nsafe-line\n-----BEGIN SSH HOST KEY FINGERPRINTS-----\nafter-fingerprints\n-----BEGIN OPENSSH PRIVATE KEY-----\nkey-material\n-----END OPENSSH PRIVATE KEY-----\nafter-key\n'; exit 7`)
+	if err := os.WriteFile(script, []byte(GuestRunner()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(python, "-I", script, "/bin/sh", "-c", `printf 'Cookie: one=first-secret; two=second-secret\nhttps://user:pass@example.com/secret\nsafe-line\n-----BEGIN SSH HOST KEY FINGERPRINTS-----\nafter-fingerprints\n-----BEGIN OPENSSH PRIVATE KEY-----\nkey-material\n-----END OPENSSH PRIVATE KEY-----\nafter-key\n'; exit 7`)
 	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	if err == nil {
-		t.Fatal("exit status lost")
-	} else if !strings.Contains(err.Error(), "exit status 7") {
-		t.Fatalf("runner failed: %s %v %v", out, err, exit)
+	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 7 {
+		t.Fatalf("runner lost exit status 7: %v", err)
 	}
 	if strings.Contains(string(out), "first-secret") || strings.Contains(string(out), "second-secret") || strings.Contains(string(out), "example.com") {
 		t.Fatalf("guest leaked: %s", out)

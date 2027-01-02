@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -253,7 +252,7 @@ func TestExportRedactsLegacyProxyMessages(t *testing.T) {
 	var legacy bytes.Buffer
 	for _, source := range []string{"proxy", "proxy-validation"} {
 		message := strings.Replace(proxyFailure, "192.0.2.8", "[ip]", 1) + ` [home path]:\Users\PreviousUser\tmp`
-		message += "\n" + `old [home path]'PreviousUser\tmp`
+		message += "\n" + `old [home path]'PreviousUser\tmp` + "\n" + loggedHeaders
 		if err := json.NewEncoder(&legacy).Encode(Event{Time: legacyTime, Level: "warn", Source: source, Message: message}); err != nil {
 			t.Fatal(err)
 		}
@@ -261,7 +260,7 @@ func TestExportRedactsLegacyProxyMessages(t *testing.T) {
 	// Simulate a log retained from a version with incomplete redaction.
 	writeRecord(t, filepath.Join(store.dir, "events.jsonl"), legacy.Bytes())
 	var bundle bytes.Buffer
-	if err := store.Export(&bundle, "test", []byte(proxyFailure+"\n"+`file=\\Users\\PreviousUser\\disk`), "collected"); err != nil {
+	if err := store.Export(&bundle, "test", []byte(proxyFailure+"\n"+loggedHeaders+"\n"+`file=\\Users\\PreviousUser\\disk`), "collected"); err != nil {
 		t.Fatal(err)
 	}
 	archive, err := zip.NewReader(bytes.NewReader(bundle.Bytes()), int64(bundle.Len()))
@@ -283,6 +282,9 @@ func TestExportRedactsLegacyProxyMessages(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertProxyFailureRedacted(t, string(data))
+		if bytes.Contains(data, []byte("private-")) || !bytes.Contains(data, []byte("next line")) {
+			t.Fatalf("incomplete header redaction or lost context in %s", file.Name)
+		}
 		if bytes.Contains(data, []byte("PreviousUser")) {
 			t.Fatal("export included a partially masked legacy user path")
 		}
@@ -293,14 +295,17 @@ func TestExportRedactsLegacyProxyMessages(t *testing.T) {
 	}
 }
 
+const loggedHeaders = "[warn] Cookie: sid=private-one; other=private-two\n[debug] Proxy-Authorization: Digest username=\"private-three\", response=\"private-four\"\nnext line"
+
+func TestRedactPrefixedCredentialHeaders(t *testing.T) {
+	got := Redact(loggedHeaders)
+	if strings.Contains(got, "private-") || !strings.Contains(got, "[warn] Cookie:") || !strings.HasSuffix(got, "\nnext line") || Redact(got) != got {
+		t.Fatalf("incomplete or unstable header redaction: %q", got)
+	}
+}
+
 func TestGuestRunnerRedactsProxyAddresses(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("guest runner executes on Linux; POSIX shell fixture")
-	}
-	if _, err := exec.LookPath("uv"); err != nil {
-		t.Skip("uv unavailable")
-	}
-	t.Setenv("UV_CACHE_DIR", t.TempDir())
+	python := guestRunnerPython(t)
 	script := filepath.Join(t.TempDir(), "runner.py")
 	if err := os.WriteFile(script, []byte(GuestRunner()), 0600); err != nil {
 		t.Fatal(err)
@@ -309,7 +314,8 @@ func TestGuestRunnerRedactsProxyAddresses(t *testing.T) {
 		"\nError: socket path `/Users/alice/deep folder/state/ssh.sock.1234` is too long: >= UNIX_PATH_MAX=104" +
 		"\n外网保持关闭。（代码 node.handshake.timeout） api.example.com\n（代码 node.example.com）"
 	input += "\n" + `file=\Users\O'Connor\disk` + "\n" + `old [home path]'Connor\disk`
-	cmd := exec.Command("uv", "run", "--no-project", "python", script, "/bin/sh", "-c", `printf '%s\n' "$1"`, "sh", input)
+	input += "\n" + loggedHeaders
+	cmd := exec.Command(python, "-I", script, "/bin/sh", "-c", `printf '%s\n' "$1"`, "sh", input)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -317,6 +323,9 @@ func TestGuestRunnerRedactsProxyAddresses(t *testing.T) {
 		t.Fatalf("guest runner failed: %s: %v", stderr.String(), err)
 	}
 	assertProxyFailureRedacted(t, string(out))
+	if bytes.Contains(out, []byte("private-two")) || bytes.Contains(out, []byte("private-four")) {
+		t.Fatal("guest runner leaked prefixed headers")
+	}
 	if bytes.Contains(out, []byte("Connor")) {
 		t.Fatal("guest runner leaked a home path")
 	}

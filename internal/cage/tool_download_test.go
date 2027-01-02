@@ -362,7 +362,7 @@ func TestToolDownloadRecoversFromSustainedLowSpeed(t *testing.T) {
 
 func TestToolMirrorFallbackPreservesOfficialProgress(t *testing.T) {
 	skipGuestScriptOnWindows(t)
-	for _, mode := range []string{"complete", "corrupt", "missing", "interrupted"} {
+	for _, mode := range []string{"complete", "corrupt", "corrupt-last", "missing", "interrupted"} {
 		t.Run(mode, func(t *testing.T) {
 			const data = "verified package contents"
 			var official, mirror atomic.Int32
@@ -379,7 +379,7 @@ func TestToolMirrorFallbackPreservesOfficialProgress(t *testing.T) {
 					switch mode {
 					case "missing":
 						w.WriteHeader(404)
-					case "corrupt":
+					case "corrupt", "corrupt-last":
 						io.WriteString(w, "invalid package contents")
 					case "interrupted":
 						w.Header().Set("Content-Length", fmt.Sprint(len(data)))
@@ -409,9 +409,23 @@ func TestToolMirrorFallbackPreservesOfficialProgress(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "sleep"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
 				t.Fatal(err)
 			}
-			command := exec.CommandContext(t.Context(), "bash", "-c", ToolInstallPrelude()+`cage_download_tool "$DOWNLOAD_URL/official" "$DOWNLOAD_HASH" "$HOME/package" sha256sum "$DOWNLOAD_URL/mirror"`)
+			call := `cage_download_tool "$DOWNLOAD_URL/official" "$DOWNLOAD_HASH" "$HOME/package" sha256sum "$DOWNLOAD_URL/mirror"`
+			if mode == "corrupt-last" {
+				call += " 2"
+			}
+			command := exec.CommandContext(t.Context(), "bash", "-c", ToolInstallPrelude()+call)
 			command.Env = append(env, "DOWNLOAD_URL="+server.URL, fmt.Sprintf("DOWNLOAD_HASH=%x", sha256.Sum256([]byte(data))))
-			if out, err := command.CombinedOutput(); err != nil {
+			out, err := command.CombinedOutput()
+			if mode == "corrupt-last" {
+				if err == nil || !strings.Contains(string(out), "Mirror checksum mismatch") {
+					t.Fatalf("bad final mirror result: %v %s", err, out)
+				}
+				if _, err := os.Stat(filepath.Join(dir, "package")); !os.IsNotExist(err) {
+					t.Fatal("corrupt mirror published an artifact")
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("fallback failed: %v %s", err, out)
 			}
 			wantOfficial := int32(2)
