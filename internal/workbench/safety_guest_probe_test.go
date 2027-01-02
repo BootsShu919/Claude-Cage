@@ -130,6 +130,13 @@ subprocess.run = linux_command
 	if err != nil || string(rewritten) != "challenge:guest" {
 		t.Fatalf("share probe did not round-trip: %q %v", rewritten, err)
 	}
+	// A local stub must not mask a second, external resolver.
+	if err := os.WriteFile(resolver, []byte("nameserver 127.0.0.53\nnameserver 203.0.113.53\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if issue, confirmed := dnsBypassIssue(runShare("other", 0644)); !confirmed || !strings.Contains(issue, "解析器") {
+		t.Fatalf("external resolver missed: %q confirmed=%t", issue, confirmed)
+	}
 }
 
 func TestHostReachAndDNSBypassIssues(t *testing.T) {

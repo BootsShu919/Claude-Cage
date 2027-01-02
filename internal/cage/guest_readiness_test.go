@@ -15,12 +15,13 @@ import (
 )
 
 func TestGuestReadinessWaitsForAuthenticatedBrowser(t *testing.T) {
-	skipGuestScriptOnWindows(t)
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("Python unavailable")
-	}
+	python := findPythonForTest(t)
 	var browserRequests, proxyRequests atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("readiness followed redirect to another service (authorization sent: %t)", r.Header.Get("Authorization") != "")
+		_, _ = fmt.Fprint(w, `{"ready":true}`)
+	}))
+	defer other.Close()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/browser" {
 			t.Errorf("unexpected service request at startup: %s", r.URL.Path)
@@ -37,6 +38,9 @@ func TestGuestReadinessWaitsForAuthenticatedBrowser(t *testing.T) {
 			return
 		case 2:
 			w.WriteHeader(503)
+			return
+		case 3:
+			http.Redirect(w, r, other.URL, http.StatusFound)
 			return
 		}
 		_, _ = fmt.Fprint(w, `{"ready":true}`)
@@ -59,7 +63,7 @@ func TestGuestReadinessWaitsForAuthenticatedBrowser(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("readiness: %v %s", err, output)
 	}
-	if browserRequests.Load() < 3 || proxyRequests.Load() != 0 {
+	if browserRequests.Load() < 4 || proxyRequests.Load() != 0 {
 		t.Fatalf("premature or proxied readiness: browser=%d proxy=%d", browserRequests.Load(), proxyRequests.Load())
 	}
 }

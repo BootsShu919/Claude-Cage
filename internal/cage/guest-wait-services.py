@@ -11,15 +11,22 @@ from pathlib import Path
 COLD_START_TIMEOUT = 180
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    # Only the configured browser controller may receive the token or report readiness.
+    def redirect_request(self, *args):
+        return None
+
+
 def wait(config_path='/etc/workbench/browser-control.json', browser_url='http://127.0.0.1:18500/health', timeout=COLD_START_TIMEOUT):
     token = json.loads(Path(config_path).read_text())['token']
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     request = urllib.request.Request(browser_url, headers={'Authorization': 'Bearer ' + token})
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
             with opener.open(request, timeout=2) as response:
-                if json.loads(response.read(1024)).get('ready') is True:
+                status = json.loads(response.read(1024))
+                if response.status == 200 and isinstance(status, dict) and status.get('ready') is True:
                     return
         except (OSError, ValueError, urllib.error.URLError):
             pass

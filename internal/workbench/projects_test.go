@@ -422,9 +422,13 @@ func TestPrepareProjectMountCommandUnmountsStaleFuse(t *testing.T) {
 		return string(calls), nil
 	}
 
+	const disappears = `if [ ! -f "$STATE_DIR/seen" ]; then
+		touch "$STATE_DIR/seen"; echo findmnt-yes >> "$LOG_FILE"; exit 0
+	fi
+	echo findmnt-gone >> "$LOG_FILE"; exit 1`
 	t.Run("stale fuse detached via fusermount3 when mountpoint fails", func(t *testing.T) {
 		calls, err := runCase(t,
-			"echo 'findmnt' >> \"$LOG_FILE\"; exit 0",
+			disappears,
 			"echo 'fusermount3' >> \"$LOG_FILE\"; exit 0",
 			"echo \"sudo $*\" >> \"$LOG_FILE\"; exit 0",
 		)
@@ -438,7 +442,7 @@ func TestPrepareProjectMountCommandUnmountsStaleFuse(t *testing.T) {
 
 	t.Run("falls back to sudo umount -l when fusermount3 fails", func(t *testing.T) {
 		calls, err := runCase(t,
-			"echo 'findmnt' >> \"$LOG_FILE\"; exit 0",
+			disappears,
 			"echo 'fusermount3-fail' >> \"$LOG_FILE\"; exit 1",
 			"echo \"sudo $*\" >> \"$LOG_FILE\"; exit 0",
 		)
@@ -452,7 +456,7 @@ func TestPrepareProjectMountCommandUnmountsStaleFuse(t *testing.T) {
 
 	t.Run("tolerates mount disappearing before unmount", func(t *testing.T) {
 		calls, err := runCase(t,
-			"if [ ! -f \"$STATE_DIR/seen\" ]; then touch \"$STATE_DIR/seen\"; echo 'findmnt-yes' >> \"$LOG_FILE\"; exit 0; fi; echo 'findmnt-gone' >> \"$LOG_FILE\"; exit 1",
+			disappears,
 			"echo 'fusermount3-gone' >> \"$LOG_FILE\"; exit 1",
 			"echo \"sudo $*\" >> \"$LOG_FILE\"; if [ \"$1\" = \"-n\" ]; then exit 32; fi; exit 0",
 		)
@@ -461,6 +465,20 @@ func TestPrepareProjectMountCommandUnmountsStaleFuse(t *testing.T) {
 		}
 		if !strings.Contains(calls, "findmnt-gone\n") || !strings.Contains(calls, "sudo mkdir -p") {
 			t.Fatalf("unexpected calls:\n%s", calls)
+		}
+	})
+
+	t.Run("successful detach still leaves a mount", func(t *testing.T) {
+		calls, err := runCase(t, "exit 0", "exit 0", `echo "sudo $*" >> "$LOG_FILE"; exit 0`)
+		if err == nil || strings.Contains(calls, "sudo ") {
+			t.Fatalf("prepared a still-mounted path: %s", calls)
+		}
+	})
+
+	t.Run("missing findmnt cannot confirm a clear path", func(t *testing.T) {
+		calls, err := runCase(t, "exit 127", "exit 0", `echo "sudo $*" >> "$LOG_FILE"; exit 0`)
+		if err == nil || strings.Contains(calls, "sudo ") {
+			t.Fatalf("prepared an unchecked path: %s", calls)
 		}
 	})
 

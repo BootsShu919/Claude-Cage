@@ -43,17 +43,18 @@ func hasFusePolicy(host fs.FS) bool {
 }
 
 // A disconnected FUSE mount can make stat fail with ENOTCONN. Read
-// mountinfo without canonicalizing, then verify a failed detach before
-// creating the directory. Print the guest owner for the SFTP server.
+// mountinfo without canonicalizing. Even a successful detach can leave a
+// second mount at the same path. Check again before mkdir or chown.
 func (m ShareMount) Prepare() string {
 	q := shellescape.Quote(m.target)
 	mounted := "findmnt -rn --nocanonicalize --mountpoint " + q + " >/dev/null 2>&1"
+	mountpoint := "mountpoint -q -- " + q + " 2>/dev/null"
 	detach := "sudo -n umount -l -- " + q + " 2>/dev/null"
 	if !m.direct {
 		detach = "fusermount3 -uz " + q + " 2>/dev/null || " + detach
 	}
-	return "if " + mounted + " || mountpoint -q -- " + q + " 2>/dev/null; then " +
-		detach + " || ! " + mounted + "; fi && sudo mkdir -p -- " + q +
+	return "if " + mounted + " || " + mountpoint + "; then " + detach + " || :; fi; " +
+		"(" + mounted + "; test $? -eq 1) && ! " + mountpoint + " && sudo mkdir -p -- " + q +
 		" && sudo chown \"$(id -u):$(id -g)\" -- " + q + " && id -u && id -g"
 }
 
