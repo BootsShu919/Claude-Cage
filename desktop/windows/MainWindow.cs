@@ -565,7 +565,7 @@ internal sealed partial class MainWindow : Form
             var cloneName = data.Text("clone_name");
             appTitle = string.IsNullOrEmpty(cloneName) ? "Cage" : "Cage · " + cloneName;
 #if CAGE_TRIAL
-            appTitle += " · P8 独立试用";
+            appTitle += " · S6 独立试用";
 #endif
             tray.Text = appTitle;
             controllerNeedsUpdate = data.Text("status") != "ready";

@@ -3,7 +3,7 @@ RequestExecutionLevel user
 !include "MUI2.nsh"
 !include "x64.nsh"
 
-Name "Cage P8 独立试用"
+Name "Cage S6 独立试用"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Cage-P8\${BUILD}"
 SetCompressor zlib
@@ -43,7 +43,7 @@ Section
     ${EndIf}
   ${EndIf}
   IfSilent done
-  CreateShortcut "$DESKTOP\Cage P8 独立试用.lnk" "$INSTDIR\Cage.exe"
-  CreateShortcut "$SMPROGRAMS\Cage P8 独立试用.lnk" "$INSTDIR\Cage.exe"
+  CreateShortcut "$DESKTOP\Cage S6 独立试用.lnk" "$INSTDIR\Cage.exe"
+  CreateShortcut "$SMPROGRAMS\Cage S6 独立试用.lnk" "$INSTDIR\Cage.exe"
   done:
 SectionEnd

@@ -177,7 +177,7 @@ try {
         $exe = "$labRoot\build\cage.exe"
         $flags = "-s -w -X github.com/lima-vm/lima/v2/pkg/version.Version=$ver"
         if ($Action -eq 'Trial') {
-            $app = Join-Path $labRoot ('p8-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+            $app = Join-Path $labRoot ('s6-' + [guid]::NewGuid().ToString('N').Substring(0,8))
             $resources = Join-Path $app 'resources'
             New-Item -ItemType Directory -Path $resources | Out-Null
             $exe = Join-Path $resources 'cage.exe'
@@ -192,8 +192,9 @@ try {
             foreach ($leaf in 'licenses','runtime','dependencies.json','mihomo.exe') {
                 Copy-Item -LiteralPath (Join-Path $runtime $leaf) -Destination $resources -Recurse
             }
-            $version = (Get-Content VERSION -Raw).Trim() + '.p8'
-            dotnet publish desktop/windows/Cage.Windows.csproj -c Release -r win-x64 --self-contained true -p:CageTrial=true -p:NuGetAudit=false -p:RestoreLockedMode=true "-p:Version=$version" "-p:InformationalVersion=$version" -o $app
+            $version = (Get-Content VERSION -Raw).Trim() + '.s6'
+            $revision = git rev-parse --short=8 HEAD
+            dotnet publish desktop/windows/Cage.Windows.csproj -c Release -r win-x64 --self-contained true -p:CageTrial=true -p:NuGetAudit=false -p:RestoreLockedMode=true "-p:Version=$version" "-p:InformationalVersion=$version+$revision" -o $app
             Copy-Item -LiteralPath 'LICENSE' -Destination $app
             Copy-Item -LiteralPath 'docs/p6-trial.md' -Destination "$app\README.md"
             Copy-Item -LiteralPath 'scripts/p6-migrate.ps1' -Destination $app
