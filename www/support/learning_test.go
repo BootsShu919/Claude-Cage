@@ -2,10 +2,32 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/durable"
 )
+
+func TestLessonSyncFailureDoesNotAdvanceMemory(t *testing.T) {
+	store, err := openLessons(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := durable.SyncDir
+	t.Cleanup(func() { durable.SyncDir = original })
+	failure := errors.New("directory sync failed")
+	durable.SyncDir = func(dir string) error {
+		if dir != store.dir {
+			t.Fatalf("syncing unexpected directory %q", dir)
+		}
+		return failure
+	}
+	if err := store.saveLocked(lesson{ID: "a", Question: "test"}); !errors.Is(err, failure) || len(store.items) != 0 {
+		t.Fatalf("save returned %v with %d visible lessons", err, len(store.items))
+	}
+}
 
 func TestOnlyOwnerReplyBecomesReusableKnowledge(t *testing.T) {
 	store, err := openLessons(t.TempDir())

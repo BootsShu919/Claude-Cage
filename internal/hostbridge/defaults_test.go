@@ -3,10 +3,13 @@ package hostbridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -315,12 +318,22 @@ func TestCagePluginSearchAndCreateEndToEndAndNeutrality(t *testing.T) {
 		t.Fatalf("kind = %q, want host", hostManifest.Kind)
 	}
 
-	// Symlink inside draft directory must be rejected on host side.
-	if err := os.Symlink("/etc/hosts", filepath.Join(submittedFiles, "escape.txt")); err != nil {
-		t.Fatal(err)
+	// Exercise a real link out of the submission even without symlink privilege.
+	link := filepath.Join(submittedFiles, "escape")
+	if err := os.Symlink(catalogPath, link); err != nil {
+		const privilegeNotHeld = syscall.Errno(1314) // ERROR_PRIVILEGE_NOT_HELD
+		if runtime.GOOS != "windows" || !errors.Is(err, privilegeNotHeld) {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+			"New-Item -ItemType Junction -Path $env:CAGE_TEST_LINK -Target $env:CAGE_TEST_TARGET -ErrorAction Stop")
+		cmd.Env = append(os.Environ(), "CAGE_TEST_LINK="+link, "CAGE_TEST_TARGET="+draftsDir)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("create junction: %v: %s", err, out)
+		}
 	}
-	if _, _, err := ValidateDraftDir(submittedFiles, "demo-widget", "", ""); err == nil {
-		t.Fatal("expected symlink rejection")
+	if _, _, err := ValidateDraftDir(submittedFiles, "demo-widget", "", ""); err == nil || !strings.Contains(err.Error(), "escape is not a plain file or folder") {
+		t.Fatalf("expected draft link rejection, got %v", err)
 	}
 }
 
