@@ -10,6 +10,6 @@ func (h *rootedHandlers) guestStat(_ string, fi os.FileInfo) (os.FileInfo, error
 
 func guestFstat(_ *os.File, fi os.FileInfo) os.FileInfo { return fi }
 
-func rejectGuestLinkFile(*os.File, os.FileInfo) error { return nil }
+func (h *rootedHandlers) rejectGuestLinkFile(*os.File, os.FileInfo) error { return nil }
 
 func presentGuestEntries(*os.File, []os.FileInfo) error { return nil }

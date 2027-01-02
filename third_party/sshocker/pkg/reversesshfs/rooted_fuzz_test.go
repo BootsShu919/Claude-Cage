@@ -83,6 +83,8 @@ func FuzzRootedOps(f *testing.F) {
 			return
 		}
 		c, root := setupRooted(t, false)
+		rootedSymlink(t, ".git", filepath.Join(root, "gitlink"))
+		rootedSymlink(t, filepath.Join(".git", "config"), filepath.Join(root, "configlink"))
 		secretDir := filepath.Join(filepath.Dir(root), "secret-dir")
 		if err := os.MkdirAll(secretDir, 0o755); err != nil {
 			t.Fatal(err)

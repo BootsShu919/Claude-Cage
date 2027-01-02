@@ -4,12 +4,14 @@ package reversesshfs
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,7 +27,6 @@ var (
 
 // setupRooted serves <tmp>/root with ".git" read-only, and returns a client
 // that plays the role of a compromised guest sending arbitrary requests.
-// It also creates the symlinks "gitlink" -> ".git" and "configlink" -> ".git/config".
 func setupRooted(t *testing.T, readonly bool) (*sftp.Client, string) {
 	t.Helper()
 	c, root, _ := setupRootedHandlers(t, readonly)
@@ -46,13 +47,19 @@ func setupRootedHandlers(t *testing.T, readonly bool) (*sftp.Client, string, *ro
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(".git", filepath.Join(root, "gitlink")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(".git", "config"), filepath.Join(root, "configlink")); err != nil {
-		t.Fatal(err)
-	}
 	return serveRooted(t, root, readonly)
+}
+
+// Only link-dependent cases require Windows symbolic-link privilege. Never
+// let a missing fixture count as a successful access denial.
+func rootedSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
 }
 
 func serveRooted(t *testing.T, root string, readonly bool) (*sftp.Client, string, *rootedHandlers) {
@@ -188,15 +195,18 @@ func TestRootedAllowsNormalOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Reading the protected directory, also through an in-root symlink, is allowed.
-	rf, err := c.Open(p("configlink"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := io.ReadAll(rf)
-	rf.Close()
-	if err != nil || string(b) != "orig" {
-		t.Fatalf("read .git/config: %q, %v", b, err)
-	}
+	t.Run("read link", func(t *testing.T) {
+		rootedSymlink(t, filepath.Join(".git", "config"), p("configlink"))
+		rf, err := c.Open(p("configlink"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(rf)
+		rf.Close()
+		if err != nil || string(b) != "orig" {
+			t.Fatalf("read .git/config: %q, %v", b, err)
+		}
+	})
 	assertUnchanged(t, root)
 }
 
@@ -340,6 +350,7 @@ func TestRootedFstatFsetstatAfterRename(t *testing.T) {
 // FSETSTAT on it must keep going through the path checks.
 func TestRootedFsetstatReadHandle(t *testing.T) {
 	c, root := setupRooted(t, false)
+	rootedSymlink(t, filepath.Join(".git", "config"), filepath.Join(root, "configlink"))
 	f, err := c.Open(filepath.Join(root, "configlink"))
 	if err != nil {
 		t.Fatal(err)
@@ -475,6 +486,7 @@ func TestRootedOpenMode(t *testing.T) {
 
 func TestRootedDeniesProtectedWrites(t *testing.T) {
 	type env struct {
+		t    *testing.T
 		c    *sftp.Client
 		root string
 	}
@@ -489,11 +501,13 @@ func TestRootedDeniesProtectedWrites(t *testing.T) {
 	create := func(e env, s string) error { return open(e, s, os.O_RDWR|os.O_CREATE|os.O_TRUNC) }
 	withOutsideLink := func(f func(e env) error) func(e env) error {
 		return func(e env) error {
-			if err := os.Symlink(filepath.Join(e.root, "..", "outside"), p(e, "out")); err != nil {
-				panic(err)
-			}
+			rootedSymlink(e.t, filepath.Join(e.root, "..", "outside"), p(e, "out"))
 			return f(e)
 		}
+	}
+	configLink := func(e env) string {
+		rootedSymlink(e.t, filepath.Join(".git", "config"), p(e, "configlink"))
+		return "configlink"
 	}
 	attempts := []struct {
 		name string
@@ -506,8 +520,11 @@ func TestRootedDeniesProtectedWrites(t *testing.T) {
 		{"hfs ignorable", func(e env) error { return e.c.Mkdir(p(e, "src/.g"+zwnj+"it")) }},
 		{"nested repo", func(e env) error { return e.c.Mkdir(p(e, "src/.git")) }},
 		{"nested gitfile", func(e env) error { return create(e, "src/.git") }},
-		{"via dir symlink", func(e env) error { return create(e, "gitlink/hooks/pre-commit") }},
-		{"via file symlink", func(e env) error { return open(e, "configlink", os.O_WRONLY|os.O_TRUNC) }},
+		{"via dir symlink", func(e env) error {
+			rootedSymlink(e.t, ".git", p(e, "gitlink"))
+			return create(e, "gitlink/hooks/pre-commit")
+		}},
+		{"via file symlink", func(e env) error { return open(e, configLink(e), os.O_WRONLY|os.O_TRUNC) }},
 		{"hardlink from config", func(e env) error { return e.c.Link(p(e, ".git/config"), p(e, "src/config")) }},
 		{"hardlink into hooks", func(e env) error { return e.c.Link(p(e, "src/main.go"), p(e, ".git/hooks/x")) }},
 		{"symlink in hooks", func(e env) error { return e.c.Symlink("/bin/sh", p(e, ".git/hooks/x")) }},
@@ -517,9 +534,9 @@ func TestRootedDeniesProtectedWrites(t *testing.T) {
 		{"remove config", func(e env) error { return e.c.Remove(p(e, ".git/config")) }},
 		{"rmdir hooks", func(e env) error { return e.c.RemoveDirectory(p(e, ".git/hooks")) }},
 		{"chmod config", func(e env) error { return e.c.Chmod(p(e, ".git/config"), 0o777) }},
-		{"chmod via symlink", func(e env) error { return e.c.Chmod(p(e, "configlink"), 0o777) }},
+		{"chmod via symlink", func(e env) error { return e.c.Chmod(p(e, configLink(e)), 0o777) }},
 		{"truncate config", func(e env) error { return e.c.Truncate(p(e, ".git/config"), 0) }},
-		{"truncate via symlink", func(e env) error { return e.c.Truncate(p(e, "configlink"), 0) }},
+		{"truncate via symlink", func(e env) error { return e.c.Truncate(p(e, configLink(e)), 0) }},
 		{"chtimes config", func(e env) error { return e.c.Chtimes(p(e, ".git/config"), time.Unix(0, 0), time.Unix(0, 0)) }},
 		{"write outside", func(e env) error { return create(e, "../outside/secret") }},
 		{"read outside", func(e env) error { return open(e, "../outside/secret", os.O_RDONLY) }},
@@ -529,7 +546,7 @@ func TestRootedDeniesProtectedWrites(t *testing.T) {
 	for _, a := range attempts {
 		t.Run(a.name, func(t *testing.T) {
 			c, root := setupRooted(t, false)
-			if err := a.f(env{c, root}); err == nil {
+			if err := a.f(env{t, c, root}); err == nil {
 				t.Error("expected an error")
 			}
 			assertUnchanged(t, root)
@@ -641,6 +658,7 @@ func TestRootedReadonly(t *testing.T) {
 func TestRootedSymlinkSwapRace(t *testing.T) {
 	c, root := setupRooted(t, false)
 	d := filepath.Join(root, "d")
+	rootedSymlink(t, ".git", d)
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)

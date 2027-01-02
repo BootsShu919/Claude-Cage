@@ -18,6 +18,8 @@ import (
 
 	"github.com/lima-vm/sshocker/pkg/reversesshfs"
 	"github.com/pkg/sftp"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/testfs"
 )
 
 func TestProjectSelectionKeepsOneVMAndExistingSessionsOffline(t *testing.T) {
@@ -82,7 +84,7 @@ func startTestProjectShare(t *testing.T, root string) (*sftp.Client, <-chan stru
 	go func() {
 		defer close(done)
 		defer server.Close()
-		_ = reversesshfs.ServeConfined(server, root, false, nil)
+		_ = reversesshfs.ServeProject(server, root, nil, true)
 	}()
 	client, err := sftp.NewClientPipe(replies, requests)
 	if err != nil {
@@ -102,11 +104,8 @@ func TestLiveProjectTransportConfinesReadsAndAllowsGitWrites(t *testing.T) {
 	if err := os.WriteFile(outside, []byte("private"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	escapes := []string{outside}
-	linkErr := os.Symlink(parent, filepath.Join(root, "escape"))
-	if linkErr == nil {
-		escapes = append(escapes, filepath.Join(root, "escape", "secret"))
-	}
+	testfs.DirLink(t, parent, filepath.Join(root, "escape"))
+	escapes := []string{outside, filepath.Join(root, "escape", "secret")}
 	client, _ := startTestProjectShare(t, root)
 	file, err := client.Create(filepath.Join(root, "note.txt"))
 	if err != nil {
@@ -126,6 +125,13 @@ func TestLiveProjectTransportConfinesReadsAndAllowsGitWrites(t *testing.T) {
 			_ = f.Close()
 			t.Fatalf("read escaped selected project: %s", p)
 		}
+		if f, err = client.Create(p); err == nil {
+			_ = f.Close()
+			t.Fatalf("write escaped selected project: %s", p)
+		}
+	}
+	if b, err := os.ReadFile(outside); err != nil || string(b) != "private" {
+		t.Fatal("outside file changed")
 	}
 	if err := exerciseProjectGitWrites(client, filepath.ToSlash(root)); err != nil {
 		t.Fatal(err)
@@ -138,9 +144,6 @@ func TestLiveProjectTransportConfinesReadsAndAllowsGitWrites(t *testing.T) {
 	got, err := io.ReadAll(f)
 	if err != nil || string(got) != "shared" {
 		t.Fatal("shared file read failed")
-	}
-	if linkErr != nil {
-		t.Skip("symlink unavailable, the link out of the project was not checked: " + linkErr.Error())
 	}
 }
 
@@ -474,4 +477,42 @@ func TestPrepareProjectMountCommandUnmountsStaleFuse(t *testing.T) {
 			t.Fatalf("ran mkdir on stuck mount:\n%s", calls)
 		}
 	})
+}
+
+func TestWindowsManagedTransportRejectsLinkedFiles(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows project transport")
+	}
+	root := t.TempDir()
+	client, _ := startTestProjectShare(t, root)
+	// A host application may add an alias after the workspace check.
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias")
+	local := filepath.Join(root, "local")
+	if err := os.WriteFile(local, []byte("safe"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Link(local, filepath.Join(root, "second")); err == nil {
+		t.Error("guest created a hard link")
+	}
+	if err := os.Link(other, alias); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := client.Open(alias); err == nil {
+		f.Close()
+		t.Error("opened a shared file for reading")
+	}
+	if f, err := client.Create(alias); err == nil {
+		f.Close()
+		t.Error("opened a shared file for writing")
+	}
+	if err := client.Truncate(alias, 1); err == nil {
+		t.Error("changed shared file size")
+	}
+	if b, err := os.ReadFile(other); err != nil || string(b) != "keep" {
+		t.Error("external data changed")
+	}
 }

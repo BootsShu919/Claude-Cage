@@ -15,6 +15,8 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/testfs"
 )
 
 // settledTempDir is t.TempDir for directories that fixture processes or server
@@ -177,9 +179,7 @@ func TestSettingsPreserveSecretsAndRejectHostSharing(t *testing.T) {
 	}
 	workspace := t.TempDir()
 	link := filepath.Join(workspace, "private-link")
-	if e = os.Symlink(s.profile, link); e != nil {
-		t.Skip("symlink unavailable, the link to the profile was not checked: " + e.Error())
-	}
+	testfs.DirLink(t, s.profile, link)
 	input.Workspace = link
 	if _, _, e = proposedSettings(input, old, s.profile); e == nil {
 		t.Fatal("symlink bypassed share guard")

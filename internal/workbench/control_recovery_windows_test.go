@@ -90,3 +90,17 @@ func TestDesktopLocalAdministratorOwnedLock(t *testing.T) {
 		})
 	}
 }
+
+func TestControllerLockRejectsHardLink(t *testing.T) {
+	profile := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(outside, []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outside, filepath.Join(profile, "control.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if free, err := desktopclient.ControllerLockStatus(profile); !errors.Is(err, host.ErrLinkedFile) || free {
+		t.Fatal("adopted a linked controller lock")
+	}
+}

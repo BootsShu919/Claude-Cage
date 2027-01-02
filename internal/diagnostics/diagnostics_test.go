@@ -4,18 +4,22 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/testfs"
 )
 
 // writeRecord writes a log file the way the store keeps its own: private to
@@ -158,19 +162,7 @@ func TestExportWhitelistAndRedaction(t *testing.T) {
 	if err := s.Export(&bundle, "test", []byte("token=guest-secret\nsafe guest"), "collected"); err != nil {
 		t.Fatal(err)
 	}
-	archive, err := zip.NewReader(bytes.NewReader(bundle.Bytes()), int64(bundle.Len()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	var content string
-	for _, f := range archive.File {
-		r, _ := f.Open()
-		b, _ := io.ReadAll(r)
-		r.Close()
-		names = append(names, f.Name)
-		content += string(b)
-	}
+	names, content := readBundle(t, &bundle)
 	for _, secret := range []string{"export-secret", "must-not-export", "guest-secret"} {
 		if strings.Contains(content, secret) {
 			t.Errorf("export leaked %s", secret)
@@ -180,32 +172,70 @@ func TestExportWhitelistAndRedaction(t *testing.T) {
 		t.Fatalf("missing evidence: %v", names)
 	}
 }
+
+func readBundle(t *testing.T, bundle *bytes.Buffer) ([]string, string) {
+	t.Helper()
+	archive, err := zip.NewReader(bytes.NewReader(bundle.Bytes()), int64(bundle.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	var content string
+	for _, f := range archive.File {
+		r, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(r)
+		r.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, f.Name)
+		content += string(b)
+	}
+	return names, content
+}
+
 func TestRefusesSymlinkForWriteAndExport(t *testing.T) {
-	profile := t.TempDir()
-	s := New(profile)
+	checkLogLink(t, testfs.FileLink)
+}
+
+func TestRefusesHardLinkForWriteAndExport(t *testing.T) {
+	checkLogLink(t, func(t *testing.T, target, link string) {
+		if err := os.Link(target, link); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func checkLogLink(t *testing.T, link func(*testing.T, string, string)) {
+	t.Helper()
+	s := New(t.TempDir())
 	if err := s.Clean(); err != nil {
 		t.Fatal(err)
 	}
 	outside := filepath.Join(t.TempDir(), "private.txt")
-	_ = os.WriteFile(outside, []byte("outside-secret"), 0600)
-	if err := os.Symlink(outside, filepath.Join(s.dir, "events.jsonl")); err != nil {
-		t.Skip(err)
-	}
+	// Valid private event so neither ACL checks nor JSON parsing can hide a leak.
+	const body = `{"message":"outside-secret"}`
+	writeRecord(t, outside, []byte(body))
+	link(t, outside, filepath.Join(s.dir, "events.jsonl"))
 	if err := s.Record("error", "test", "hello"); err == nil {
-		t.Fatal("followed symlink")
+		t.Error("wrote through a log link")
 	}
 	var bundle bytes.Buffer
 	if err := s.Export(&bundle, "test", nil, "offline"); err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(bundle.Bytes(), []byte("outside-secret")) {
-		t.Fatal("included symlink")
+	names, content := readBundle(t, &bundle)
+	if strings.Contains(content, "outside-secret") || slices.Contains(names, "logs/events.jsonl") {
+		t.Error("included a linked log")
 	}
-	b, _ := os.ReadFile(outside)
-	if string(b) != "outside-secret" {
-		t.Fatal("modified external file")
+	if b, err := os.ReadFile(outside); err != nil || string(b) != body {
+		t.Error("modified external file")
 	}
 }
+
 func TestGuestRunnerSharesRedactionAndExitStatus(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("guest runner executes on Linux; POSIX shell fixture")
@@ -374,5 +404,31 @@ func TestEventsSinceUsesRecordTimestampsAcrossRotation(t *testing.T) {
 	}
 	if len(events) != 2 || !got["at start"] || !got["after"] {
 		t.Fatalf("expected events from the boundary onward in rotated and active files, got %+v", events)
+	}
+}
+
+func TestLinkedLegacyLogAndLogLock(t *testing.T) {
+	profile := t.TempDir()
+	s := New(profile)
+	outside := filepath.Join(t.TempDir(), "external")
+	writeRecord(t, outside, []byte("keep\n"))
+	if err := os.Link(outside, filepath.Join(profile, "control.log")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ImportLegacy(profile); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := s.Info(); err != nil || info.Files != 0 {
+		t.Fatalf("imported external log: %+v %v", info, err)
+	}
+	lock := filepath.Join(s.dir, ".lock")
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(outside, lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Clean(); !errors.Is(err, host.ErrLinkedFile) {
+		t.Fatalf("expected linked lock rejection, got %v", err)
 	}
 }

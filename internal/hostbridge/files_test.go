@@ -12,6 +12,8 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/testfs"
 )
 
 func startHostModeBridge(t *testing.T, protected ...string) (*Bridge, string) {
@@ -283,9 +285,7 @@ func TestHostModeProtectsProfileDirectoriesAndSymlinks(t *testing.T) {
 	// Symlink escape into protected dir must also be blocked on write and read.
 	outside := t.TempDir()
 	link := filepath.Join(outside, "escape")
-	if err := os.Symlink(protected, link); err != nil {
-		t.Skip("symlinks unavailable:", err)
-	}
+	testfs.DirLink(t, protected, link)
 	if _, res := callToolJSON[readLocalFileOutput](t, bridge, "read_local_file", readLocalFileInput{
 		Path: filepath.Join(link, "secrets.json"),
 	}); !res.IsError {

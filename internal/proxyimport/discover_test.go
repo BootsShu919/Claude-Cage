@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/testfs"
 )
 
 func writeConfig(t *testing.T, root, name, data string) {
@@ -987,9 +989,7 @@ func TestScanAbsoluteProviderPaths(t *testing.T) {
 	t.Run("link escaping root", func(t *testing.T) {
 		root, outside := t.TempDir(), t.TempDir()
 		writeConfig(t, outside, "cache.yaml", cache)
-		if err := os.Symlink(outside, filepath.Join(root, "providers")); err != nil {
-			t.Skipf("cannot create symlink: %v", err)
-		}
+		testfs.DirLink(t, outside, filepath.Join(root, "providers"))
 		c := scan(t, root, filepath.Join(root, "providers", "cache.yaml"))
 		if c.Nodes != 1 || c.Warning == "" || strings.Contains(string(c.Data), "private-provider-password") {
 			t.Fatalf("provider cache read through escaping link: %s", mustJSON(t, c))

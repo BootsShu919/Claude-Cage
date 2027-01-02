@@ -38,7 +38,7 @@ func TestProjectTransportDuplex(t *testing.T) {
 	cmd.Env = append(os.Environ(), helper+"="+dir)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	share, err := startProjectTransport(cmd, dir, nil)
+	share, err := startProjectTransport(cmd, dir, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

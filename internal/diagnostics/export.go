@@ -4,11 +4,14 @@ import (
 	"archive/zip"
 	"bufio"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 // Export accepts only an explicit metadata map and fixed-name supplements. It
@@ -47,6 +50,9 @@ func (s *Store) Export(w io.Writer, version string, guest []byte, guestState str
 		for _, file := range files {
 			path := filepath.Join(s.dir, file.Name())
 			f, err := privateFile(path, os.O_RDONLY)
+			if errors.Is(err, host.ErrLinkedFile) {
+				continue
+			}
 			if err != nil {
 				return err
 			}

@@ -5,9 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/testfs"
 )
 
 func stalePreflightDir(t *testing.T, parent, name string, record *preflightCoreRecord) string {
@@ -107,27 +108,20 @@ func TestSweepPreflightKeepsDirectoryWhenCoreCannotBeStopped(t *testing.T) {
 }
 
 func TestSweepPreflightNeverFollowsSymlinks(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlinks need developer mode on Windows")
-	}
 	parent, outside := t.TempDir(), t.TempDir()
 	victim := filepath.Join(outside, "keep")
 	if err := os.WriteFile(victim, []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	// A preflight-named link to a directory is not swept at all.
-	if err := os.Symlink(outside, filepath.Join(parent, preflightDirPrefix+"link")); err != nil {
-		t.Fatal(err)
-	}
+	testfs.DirLink(t, outside, filepath.Join(parent, preflightDirPrefix+"link"))
 	// A link inside a stale directory is removed, not traversed.
 	stale := stalePreflightDir(t, parent, preflightDirPrefix+"stale", nil)
-	if err := os.Symlink(outside, filepath.Join(stale, "escape")); err != nil {
-		t.Fatal(err)
-	}
+	testfs.DirLink(t, outside, filepath.Join(stale, "escape"))
 	if err := sweepPreflight(parent, func(preflightCoreRecord) error { t.Fatal("unexpected stop"); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if !exists(filepath.Join(parent, preflightDirPrefix+"link")) || !exists(victim) {
+	if b, err := os.ReadFile(victim); err != nil || string(b) != "x" || !exists(filepath.Join(parent, preflightDirPrefix+"link")) {
 		t.Fatal("symlink or its target was removed")
 	}
 	if exists(stale) {

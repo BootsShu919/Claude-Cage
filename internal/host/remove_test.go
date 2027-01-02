@@ -1,10 +1,13 @@
 package host
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/testfs"
 )
 
 func TestMakeTreeWritableAndRemoveAllWritable(t *testing.T) {
@@ -61,10 +64,6 @@ func TestMakeTreeWritableAndRemoveAllWritable(t *testing.T) {
 }
 
 func TestRemoveAllWritableDoesNotModifySymlinkTargets(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		// Unprivileged Windows accounts may not have SeCreateSymbolicLinkPrivilege.
-		t.Skip("symlink creation may require elevated privileges on Windows")
-	}
 	base := t.TempDir()
 	outsideFile := filepath.Join(base, "outside.yaml")
 	if err := os.WriteFile(outsideFile, []byte("keep"), 0o444); err != nil {
@@ -91,10 +90,12 @@ func TestRemoveAllWritableDoesNotModifySymlinkTargets(t *testing.T) {
 	if err := os.MkdirAll(victim, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outsideFile, filepath.Join(victim, "file-link")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outsideDir, filepath.Join(victim, "dir-link")); err != nil {
+	testfs.DirLink(t, outsideDir, filepath.Join(victim, "dir-link"))
+	t.Run("file", func(t *testing.T) {
+		testfs.FileLink(t, outsideFile, filepath.Join(victim, "file-link"))
+	})
+	// Exercise the permission pass while both links are still present.
+	if err := MakeTreeWritable(victim); err != nil {
 		t.Fatal(err)
 	}
 	// Make victim read-only so RemoveAllWritable takes the MakeTreeWritable path.
@@ -108,19 +109,16 @@ func TestRemoveAllWritableDoesNotModifySymlinkTargets(t *testing.T) {
 	if _, err := os.Lstat(victim); !os.IsNotExist(err) {
 		t.Fatalf("victim still exists: %v", err)
 	}
-	info, err := os.Lstat(outsideFile)
-	if err != nil {
-		t.Fatalf("outside file disappeared: %v", err)
-	}
-	if info.Mode().Perm()&0o200 != 0 {
-		t.Fatalf("outside symlink target became writable: %v", info.Mode())
-	}
-	dirInfo, err := os.Lstat(outsideDir)
-	if err != nil {
-		t.Fatalf("outside dir disappeared: %v", err)
-	}
-	if dirInfo.Mode().Perm()&0o200 != 0 {
-		t.Fatalf("outside dir target became writable: %v", dirInfo.Mode())
+	for _, path := range []string{outsideFile, outsideNested, outsideDir} {
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode().Perm()&0o200 != 0 {
+			t.Fatalf("outside target missing or became writable: %s: %v", path, err)
+		}
+		if !info.IsDir() {
+			if b, err := os.ReadFile(path); err != nil || string(b) != "keep" {
+				t.Fatalf("outside file changed: %s: %v", path, err)
+			}
+		}
 	}
 }
 
@@ -137,5 +135,29 @@ func TestRemoveAllWritableMissingAndEmptyPath(t *testing.T) {
 	}
 	if err := MakeTreeWritable(missing); err != nil {
 		t.Fatalf("missing path MakeTreeWritable: %v", err)
+	}
+}
+
+func TestMakeTreeWritablePreservesReadOnlyHardLinkTarget(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "keep.txt")
+	if err := os.WriteFile(outside, []byte("keep"), 0444); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Cleanup(func() { _ = os.Chmod(outside, 0600) })
+	if err := os.Link(outside, filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := MakeTreeWritable(dir); !errors.Is(err, ErrLinkedFile) {
+		t.Fatalf("expected link rejection, got %v", err)
+	}
+	if info, err := os.Stat(outside); err != nil || info.Mode().Perm()&0200 != 0 {
+		t.Error("permission pass made external hard link target writable")
+	}
+	if err := RemoveAllWritable(dir); runtime.GOOS == "windows" && !errors.Is(err, ErrLinkedFile) {
+		t.Fatalf("expected safe cleanup refusal, got %v", err)
+	}
+	if info, err := os.Stat(outside); err != nil || info.Mode().Perm()&0200 != 0 {
+		t.Fatal("external hard link target missing or made writable")
 	}
 }

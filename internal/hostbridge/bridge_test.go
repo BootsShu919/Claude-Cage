@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/testfs"
 )
 
 func startBridge(t *testing.T, dirs ...string) *Bridge {
@@ -81,9 +83,7 @@ func TestCommandRefusesDirectoryOutsideProjects(t *testing.T) {
 		t.Fatal("a directory outside the projects was accepted")
 	}
 	link := filepath.Join(dir, "link")
-	if err := os.Symlink(outside, link); err != nil {
-		t.Skip("symlinks are unavailable:", err)
-	}
+	testfs.DirLink(t, outside, link)
 	if _, result := call(t, bridge, commandInput{Command: "echo hi", Dir: link}); !result.IsError {
 		t.Fatal("a link leading outside the projects was accepted")
 	}

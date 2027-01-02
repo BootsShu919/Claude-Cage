@@ -86,7 +86,9 @@ func privateFile(path string, flags int) (*os.File, error) {
 	}
 	f, err := os.OpenFile(path, flags, 0600)
 	if err == nil {
-		err = host.ProtectFile(path)
+		if err = host.CheckSingleFile(f); err == nil {
+			err = host.ProtectFile(path)
+		}
 		if err != nil {
 			f.Close()
 			return nil, err

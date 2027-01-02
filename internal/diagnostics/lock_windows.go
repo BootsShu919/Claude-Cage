@@ -32,6 +32,10 @@ func openLogLock(path string) (*os.File, error) {
 		return nil, err
 	}
 	file := os.NewFile(uintptr(handle), path)
+	if err := host.CheckSingleFile(file); err != nil {
+		file.Close()
+		return nil, err
+	}
 	if err := host.CheckPrivateFile(path); err != nil {
 		file.Close()
 		return nil, err

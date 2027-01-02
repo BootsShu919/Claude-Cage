@@ -169,7 +169,7 @@ func (p *projectShare) close() {
 
 // The local SFTP server owns the host authorization boundary for the mount. The remote shell receives only that directory's byte stream.
 // owner 是客机挂载呈现的属主，nil 时按未知处理，客机的 chown 照旧原样交给宿主。
-func startProjectTransport(cmd *exec.Cmd, path string, owner *reversesshfs.Owner) (*projectShare, error) {
+func startProjectTransport(cmd *exec.Cmd, path string, owner *reversesshfs.Owner, managed bool) (*projectShare, error) {
 	output, childOutput, err := projectOutputPipe()
 	if err != nil {
 		return nil, err
@@ -189,11 +189,7 @@ func startProjectTransport(cmd *exec.Cmd, path string, owner *reversesshfs.Owner
 	}
 	go func() {
 		defer close(share.done)
-		if owner != nil {
-			_ = reversesshfs.ServeConfinedAs(share.transport, path, *owner, false, nil)
-		} else {
-			_ = reversesshfs.ServeConfined(share.transport, path, false, nil)
-		}
+		_ = reversesshfs.ServeProject(share.transport, path, owner, managed)
 		share.stop()
 		_ = cmd.Wait()
 	}()
@@ -249,7 +245,8 @@ func (s *Server) ensureProjectShare(path string) (returned error) {
 			return nil
 		}
 	}
-	if storagepath.Managed(s.profile) {
+	managed := storagepath.Managed(s.profile)
+	if managed {
 		// On Windows keep delete sharing disabled until the confined SFTP
 		// server has pinned the same directory and answered the mount probe.
 		pin, e := os.OpenRoot(path)
@@ -301,7 +298,7 @@ func (s *Server) ensureProjectShare(path string) (returned error) {
 	if _, err = desktopclient.ValidateWorkspace(path, s.profile); err != nil {
 		return err
 	}
-	share, err := startProjectTransport(cmd, path, owner)
+	share, err := startProjectTransport(cmd, path, owner, managed)
 	if err != nil {
 		return err
 	}

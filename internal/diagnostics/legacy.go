@@ -4,6 +4,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 // ImportLegacy consumes only the old Cage-owned logs. Limit reads so an old
@@ -31,6 +33,10 @@ func (s *Store) ImportLegacy(profile string) error {
 		f, err := os.Open(path)
 		if err != nil {
 			return err
+		}
+		if err := host.CheckSingleFile(f); err != nil {
+			f.Close()
+			continue
 		}
 		const limit = 256 << 10
 		if st.Size() > limit {

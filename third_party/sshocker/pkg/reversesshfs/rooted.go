@@ -28,6 +28,7 @@ import (
 type rootedHandlers struct {
 	rootPath      string // slash-separated, cleaned
 	root          *os.Root
+	singleLink    bool // Windows isolated project transport
 	cloud         bool // stricter checks for the remote desktop project transport
 	readonly      bool
 	readonlyNames []string
@@ -215,7 +216,7 @@ func (h *rootedHandlers) openRead(rel string) (*os.File, error) {
 		f.Close()
 		return nil, &os.PathError{Op: "open", Path: rel, Err: errDenied}
 	}
-	if err := rejectGuestLinkFile(f, fi); err != nil {
+	if err := h.rejectGuestLinkFile(f, fi); err != nil {
 		f.Close()
 		return nil, err
 	}

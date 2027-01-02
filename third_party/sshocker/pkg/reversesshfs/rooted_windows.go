@@ -441,7 +441,7 @@ func (h *rootedHandlers) openFile(r *sftp.Request) (*os.File, error) {
 			return nil, errDenied
 		}
 	}
-	if err := rejectGuestLinkHandle(fh); err != nil {
+	if err := h.rejectGuestLinkHandle(fh); err != nil {
 		windows.CloseHandle(fh)
 		return nil, err
 	}
@@ -521,9 +521,12 @@ func (h *rootedHandlers) mkdir(r *sftp.Request) error {
 }
 
 func (h *rootedHandlers) link(r *sftp.Request) error {
+	if h.singleLink {
+		return errDenied
+	}
 	return h.twoPaths(r.Filepath, r.Target, windows.FILE_WRITE_ATTRIBUTES|windows.FILE_READ_ATTRIBUTES,
 		windows.FILE_NON_DIRECTORY_FILE, true, func(src, newParent windows.Handle, newBase string) error {
-			if err := rejectGuestLinkHandle(src); err != nil {
+			if err := h.rejectGuestLinkHandle(src); err != nil {
 				return err
 			}
 			return setName(src, fileLinkInformation, 0, newParent, newBase)
@@ -649,7 +652,7 @@ func (h *rootedHandlers) setstat(r *sftp.Request) error {
 	}
 	defer windows.CloseHandle(parent)
 	defer windows.CloseHandle(fh)
-	if err := rejectGuestLinkHandle(fh); err != nil {
+	if err := h.rejectGuestLinkHandle(fh); err != nil {
 		return err
 	}
 	return h.setstatHandle(fh, r)
@@ -659,6 +662,11 @@ func (h *rootedHandlers) setstat(r *sftp.Request) error {
 func (h *rootedHandlers) fsetstat(f *os.File, r *sftp.Request) error {
 	if r.AttrFlags().UidGid && !h.keepsOwner(r.Attributes()) {
 		return &os.PathError{Op: "chown", Path: f.Name(), Err: syscall.EWINDOWS}
+	}
+	if h.singleLink {
+		if err := h.rejectGuestLinkHandle(windows.Handle(f.Fd())); err != nil {
+			return err
+		}
 	}
 	return h.setstatHandle(windows.Handle(f.Fd()), r)
 }

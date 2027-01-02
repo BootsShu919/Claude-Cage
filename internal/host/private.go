@@ -86,3 +86,6 @@ func CreatePrivateFile(path string, data []byte) error {
 	}
 	return durable.SyncDir(dir)
 }
+
+// ErrLinkedFile means an operation could affect another name for this file.
+var ErrLinkedFile = errors.New("expected a file with a single link")

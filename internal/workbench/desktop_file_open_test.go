@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/testfs"
 )
 
 func TestDesktopFilePathsStayInProjectGrants(t *testing.T) {
@@ -35,9 +37,7 @@ func TestDesktopFilePathsStayInProjectGrants(t *testing.T) {
 		}
 	}
 	link := filepath.Join(project, "outside-link")
-	if err := os.Symlink(filepath.Dir(outside), link); err != nil {
-		t.Skip("symlink unavailable: " + err.Error())
-	}
+	testfs.DirLink(t, filepath.Dir(outside), link)
 	if _, err := resolveProjectFilePath(guestPath(filepath.Join(link, "secret.txt")), []string{project}); err == nil {
 		t.Fatal("host-side symlink escaped project")
 	}

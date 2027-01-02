@@ -35,6 +35,10 @@ func openControlLockFile(path string, flags int) (*os.File, error) {
 		f.Close()
 		return nil, errors.New("控制锁路径已变化，请重试")
 	}
+	if err := host.CheckSingleFile(f); err != nil {
+		f.Close()
+		return nil, err
+	}
 	return f, nil
 }
 

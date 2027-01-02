@@ -152,19 +152,22 @@ func rejectGuestLinkTarget(fh windows.Handle) error {
 	return err
 }
 
-func rejectGuestLinkFile(f *os.File, fi os.FileInfo) error {
-	if !isGuestLinkCandidate(fi) {
+func (h *rootedHandlers) rejectGuestLinkFile(f *os.File, fi os.FileInfo) error {
+	if !h.singleLink && !isGuestLinkCandidate(fi) {
 		return nil
 	}
-	err := rejectGuestLinkTarget(windows.Handle(f.Fd()))
+	err := h.rejectGuestLinkHandle(windows.Handle(f.Fd()))
 	runtime.KeepAlive(f)
 	return err
 }
 
-func rejectGuestLinkHandle(fh windows.Handle) error {
+func (h *rootedHandlers) rejectGuestLinkHandle(fh windows.Handle) error {
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(fh, &info); err != nil {
 		return err
+	}
+	if h.singleLink && info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 && info.NumberOfLinks != 1 {
+		return errDenied
 	}
 	if info.FileAttributes&(windows.FILE_ATTRIBUTE_SYSTEM|windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != windows.FILE_ATTRIBUTE_SYSTEM {
 		return nil

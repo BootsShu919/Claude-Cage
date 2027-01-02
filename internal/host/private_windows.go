@@ -3,6 +3,7 @@ package host
 import (
 	"errors"
 	"os"
+	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -104,4 +105,35 @@ func checkPrivateDescriptor(sd *windows.SECURITY_DESCRIPTOR) error {
 		}
 	}
 	return nil
+}
+
+// CheckSingleFile checks the opened object, not a fresh lookup of its name.
+func CheckSingleFile(f *os.File) error {
+	var info windows.ByHandleFileInformation
+	err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info)
+	runtime.KeepAlive(f)
+	if err != nil {
+		return err
+	}
+	if info.NumberOfLinks != 1 || info.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DEVICE) != 0 {
+		return ErrLinkedFile
+	}
+	return nil
+}
+
+func makeFileWritable(path string, info os.FileInfo) error {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES|windows.FILE_WRITE_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(h), path)
+	defer f.Close()
+	if err := CheckSingleFile(f); err != nil {
+		return err
+	}
+	return f.Chmod(info.Mode().Perm() | 0200)
 }

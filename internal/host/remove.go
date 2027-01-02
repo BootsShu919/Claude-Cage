@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // MakeTreeWritable clears read-only permission bits (including Windows DOS
@@ -30,7 +31,7 @@ func makeEntryWritable(path string, info os.FileInfo) error {
 	}
 	if !info.IsDir() {
 		if info.Mode().Perm()&0o200 == 0 {
-			if err := os.Chmod(path, info.Mode().Perm()|0o200); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := makeFileWritable(path, info); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
@@ -68,14 +69,18 @@ func makeEntryWritable(path string, info os.FileInfo) error {
 	return firstErr
 }
 
-// RemoveAllWritable removes path and any children it contains. If the initial
-// os.RemoveAll fails (for example due to Windows DOS ReadOnly files like
-// Lima's 0o444 cloud-config.yaml/lima-version or read-only subdirectories on
-// Unix), it makes entries inside path writable without following symlinks or
-// junctions and retries removal.
+// RemoveAllWritable clears read-only entries before Windows can clear them
+// implicitly. Unix only needs a permission pass after a failed removal.
 func RemoveAllWritable(path string) error {
 	if path == "" {
 		return nil
+	}
+	// Windows os.Remove may clear DOS ReadOnly itself before retrying.
+	if runtime.GOOS == "windows" {
+		if err := MakeTreeWritable(path); err != nil {
+			return err
+		}
+		return os.RemoveAll(path)
 	}
 	err := os.RemoveAll(path)
 	if err == nil {
