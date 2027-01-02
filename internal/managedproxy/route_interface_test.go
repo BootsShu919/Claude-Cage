@@ -554,6 +554,43 @@ func TestBindInterfaceFailedDomainsQueriedOncePerHost(t *testing.T) {
 	}
 }
 
+func TestNodeDNSCacheSeparatesControllersAndBootstrap(t *testing.T) {
+	const base = `external-controller-unix: a.sock
+dns:
+  default-nameserver: [https://1.1.1.1/dns-query]
+  proxy-server-nameserver: [https://resolver.example.test/dns-query]
+proxies: [{name: shared, type: http, server: node.example.test, port: 8080}]
+`
+	for name, other := range map[string]string{
+		"controller": strings.Replace(base, "a.sock", "b.sock", 1),
+		"bootstrap":  strings.Replace(base, "1.1.1.1", "8.8.8.8", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+			ifaces := []hostInterface{{name: "utun4", prefixes: []netip.Prefix{netip.MustParsePrefix("100.64.9.10/32")}}}
+			mockHostNetworkWithDNS(t, ifaces, func(netip.Addr) (netip.Addr, bool) {
+				return netip.MustParseAddr("100.64.9.10"), true
+			}, func(string, []string, []string, bool) ([]netip.Addr, error) {
+				calls.Add(1)
+				return []netip.Addr{netip.MustParseAddr("100.78.102.7")}, nil
+			})
+			for _, config := range []string{base, other, base} {
+				bound, err := BindInterface([]byte(config), "en0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(t.TempDir(), "config.yaml")
+				if err := os.WriteFile(path, bound, 0600); err != nil || !BindingMatches(path, "en0") {
+					t.Fatalf("binding did not round-trip: %v", err)
+				}
+			}
+			if got := calls.Load(); got != 2 {
+				t.Fatalf("got %d node lookups, want one per independent DNS context", got)
+			}
+		})
+	}
+}
+
 func TestBindingMatchesPreservesTransientFailureUpToMaxAgeAndDropsNXDOMAIN(t *testing.T) {
 	ifaces := []hostInterface{
 		{name: "en0", prefixes: []netip.Prefix{netip.MustParsePrefix("192.168.1.20/24")}},
@@ -630,7 +667,8 @@ func TestBindingMatchesPreservesTransientFailureUpToMaxAgeAndDropsNXDOMAIN(t *te
 	if !BindingMatches(path, "en0") {
 		t.Fatal("active utun4 binding should still be preserved on inconclusive timeout")
 	}
-	key := dnsCacheKey("usproxy.internal.example.cn", []string{"https://1.1.1.1/dns-query", "https://223.5.5.5/dns-query"}, false)
+	config, _ := proxyMapByName(t, bound)
+	key := extractNodeDNSConfigFromMap(config).cacheKey("usproxy.internal.example.cn")
 	serverDNS.mu.Lock()
 	entry := serverDNS.entries[key]
 	serverDNS.mu.Unlock()

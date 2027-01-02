@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -48,12 +49,17 @@ func TestProxyHandshakeTimeoutPreservesDeadline(t *testing.T) {
 
 // This proxy records CONNECT targets and transports actual bytes. It does not
 // use the application's dialer, so wrong wiring cannot pass unnoticed.
-func testProxy(t *testing.T) (*httptest.Server, *atomic.Int32) {
+func testProxy(t *testing.T, allowed ...string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	count := new(atomic.Int32)
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "CONNECT" {
 			http.Error(w, "CONNECT required", 405)
+			return
+		}
+		if len(allowed) != 0 && !slices.Contains(allowed, r.Host) {
+			t.Error("CONNECT outside this project's test listeners")
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		count.Add(1)

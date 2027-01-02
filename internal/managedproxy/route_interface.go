@@ -56,14 +56,16 @@ type hostInterface struct {
 // resolves node hostnames with the exact same audited DoH endpoints and
 // address families as the core, without touching the host system resolver.
 type nodeDNSConfig struct {
+	controller         string
 	ipv6               bool
 	defaultResolvers   []string
 	bootstrapResolvers []string
 	policies           map[string][]string
 }
 
-func newNodeDNSConfig(ipv6 bool, proxyServers, defaultServers []string, rawPolicies map[string][]string) nodeDNSConfig {
+func newNodeDNSConfig(controller string, ipv6 bool, proxyServers, defaultServers []string, rawPolicies map[string][]string) nodeDNSConfig {
 	cfg := nodeDNSConfig{
+		controller:       controller,
 		ipv6:             ipv6,
 		defaultResolvers: FilterNodeDNS(proxyServers),
 	}
@@ -111,8 +113,9 @@ func extractNodeDNSConfigFromMap(config map[string]any) nodeDNSConfig {
 			policies[k] = anyToStringSlice(v)
 		}
 	}
+	controller, _ := config["external-controller-unix"].(string)
 	return newNodeDNSConfig(
-		ipv6,
+		controller, ipv6,
 		anyToStringSlice(dnsMap["proxy-server-nameserver"]),
 		anyToStringSlice(dnsMap["default-nameserver"]),
 		policies,
@@ -203,14 +206,16 @@ func (c *serverDNSCache) reset() {
 	c.mu.Unlock()
 }
 
-func dnsCacheKey(host string, servers []string, ipv6 bool) string {
-	sorted := slices.Clone(servers)
+// The active core and each preflight have separate control sockets. Neither
+// cached answers nor concurrent lookups may cross those or bootstrap policies.
+func (cfg nodeDNSConfig) cacheKey(host string) string {
+	sorted := slices.Clone(cfg.resolversFor(host))
 	slices.Sort(sorted)
 	v6 := "4"
-	if ipv6 {
+	if cfg.ipv6 {
 		v6 = "6"
 	}
-	return host + "\x00" + v6 + "\x00" + strings.Join(sorted, "\x00")
+	return cfg.controller + "\x00" + host + "\x00" + v6 + "\x00" + strings.Join(sorted, "\x00") + "\x00\x00" + strings.Join(cfg.bootstrapResolvers, "\x00")
 }
 
 func (c *serverDNSCache) needsLookup(key string, retryFailed bool) bool {
@@ -226,11 +231,12 @@ func (c *serverDNSCache) needsLookup(key string, retryFailed bool) bool {
 	return retryFailed && !entry.hasResult
 }
 
-func (c *serverDNSCache) lookup(host string, servers, bootstrap []string, ipv6, retryFailed bool) dnsLookupResult {
+func (c *serverDNSCache) lookup(host string, cfg nodeDNSConfig, retryFailed bool) dnsLookupResult {
+	servers := cfg.resolversFor(host)
 	if len(servers) == 0 {
 		return dnsLookupResult{addrs: nil, ok: true}
 	}
-	key := dnsCacheKey(host, servers, ipv6)
+	key := cfg.cacheKey(host)
 	c.mu.Lock()
 	now := nowFunc()
 	if entry, exists := c.entries[key]; exists && now.Before(entry.expiresAt) {
@@ -249,7 +255,7 @@ func (c *serverDNSCache) lookup(host string, servers, bootstrap []string, ipv6, 
 	c.inflight[key] = call
 	c.mu.Unlock()
 
-	rawAddrs, err := lookupServerIPs(host, servers, bootstrap, ipv6)
+	rawAddrs, err := lookupServerIPs(host, servers, cfg.bootstrapResolvers, cfg.ipv6)
 	sanitized := sanitizeResolvedIPs(rawAddrs)
 
 	c.mu.Lock()
@@ -418,8 +424,7 @@ func (r *nodeInterfaceResolver) lookupHost(host string, retryFailed bool) dnsLoo
 	if res, ok := r.callResults[host]; ok {
 		return res
 	}
-	servers := r.dnsConfig.resolversFor(host)
-	res := serverDNS.lookup(host, servers, r.dnsConfig.bootstrapResolvers, r.dnsConfig.ipv6, retryFailed)
+	res := serverDNS.lookup(host, r.dnsConfig, retryFailed)
 	r.callResults[host] = res
 	return res
 }
@@ -454,7 +459,7 @@ func prefetchNodeHosts(servers []string, physical string, dnsConfig nodeDNSConfi
 		if _, done := r.callResults[host]; done {
 			continue
 		}
-		key := dnsCacheKey(host, dnsConfig.resolversFor(host), dnsConfig.ipv6)
+		key := dnsConfig.cacheKey(host)
 		if serverDNS.needsLookup(key, retryFailed) {
 			uncached = append(uncached, host)
 		}
@@ -476,7 +481,7 @@ func prefetchNodeHosts(servers []string, physical string, dnsConfig nodeDNSConfi
 			defer wg.Done()
 			for idx := range jobs {
 				host := uncached[idx]
-				results[idx] = serverDNS.lookup(host, dnsConfig.resolversFor(host), dnsConfig.bootstrapResolvers, dnsConfig.ipv6, retryFailed)
+				results[idx] = serverDNS.lookup(host, dnsConfig, retryFailed)
 			}
 		}()
 	}

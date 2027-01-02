@@ -219,9 +219,10 @@ func (p *runtimeProxyBinding) UnmarshalYAML(node *yaml.Node) error {
 }
 
 type runtimeBindings struct {
-	Interface string `yaml:"interface-name"`
-	IPv6      bool   `yaml:"ipv6"`
-	DNS       struct {
+	Controller string `yaml:"external-controller-unix"`
+	Interface  string `yaml:"interface-name"`
+	IPv6       bool   `yaml:"ipv6"`
+	DNS        struct {
 		DefaultNameserver           []string            `yaml:"default-nameserver"`
 		ProxyServerNameserver       []string            `yaml:"proxy-server-nameserver"`
 		ProxyServerNameserverPolicy map[string][]string `yaml:"proxy-server-nameserver-policy"`
@@ -300,7 +301,7 @@ func BindingMatches(path, physical string) bool {
 	}
 	var resolver *nodeInterfaceResolver
 	dnsConfig := newNodeDNSConfig(
-		config.IPv6,
+		config.Controller, config.IPv6,
 		config.DNS.ProxyServerNameserver,
 		config.DNS.DefaultNameserver,
 		config.DNS.ProxyServerNameserverPolicy,
