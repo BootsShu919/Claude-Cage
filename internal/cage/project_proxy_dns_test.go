@@ -26,6 +26,55 @@ import (
 
 const sharedName = "shared.example.test."
 
+// Run alongside the live IPv4 probe. A numeric DoH endpoint keeps the
+// relay independent of the Windows resolver. Never forward arbitrary hosts.
+func TestPublicDNSProxyOutage(t *testing.T) {
+	if os.Getenv("CAGE_EXIT_PROBE_LIVE") != "1" {
+		t.Skip("requires public DoH through an isolated local proxy")
+	}
+	upstream, hits := testProxy(t, "1.1.1.1:443")
+	var down atomic.Bool
+	var refused atomic.Int32
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			refused.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		upstream.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer relay.Close()
+	cfg := DefaultConfig()
+	cfg.ProxyURL, cfg.DNSURL = relay.URL, "https://1.1.1.1/dns-query"
+	cfg.DNS = DNSOptions{}
+	g, err := NewEgressGate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close("test complete")
+	fixtureGrant(t, g)
+	query := func(name string, available bool) {
+		t.Helper()
+		g.raw.dnsClient().CloseIdleConnections()
+		before := hits.Load()
+		r, err := g.ExchangeDNS(t.Context(), new(dns.Msg).SetQuestion(name, dns.TypeA))
+		if !available {
+			if r != nil || err == nil || !g.Status().DNSUnavailable || hits.Load() != before || refused.Load() == 0 {
+				t.Fatal("blocked DoH did not fail through the selected proxy")
+			}
+			return
+		}
+		if err != nil || r == nil || r.Rcode != dns.RcodeSuccess || len(r.Answer) == 0 || hits.Load() <= before || g.Status().DNSUnavailable {
+			t.Fatalf("missing proxied DoH response: %v", err)
+		}
+	}
+	query("example.com.", true)
+	down.Store(true)
+	query("example.org.", false)
+	down.Store(false)
+	query("example.org.", true)
+}
+
 type dnsProject struct {
 	profile, answer             string
 	store                       managedproxy.Store

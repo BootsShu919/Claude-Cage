@@ -50,6 +50,26 @@ func fixtureGrant(t *testing.T, g *EgressGate) SafetyReport {
 	return r
 }
 
+func TestOpenGateRejectsExternalDNSPorts(t *testing.T) {
+	g := fixtureGate(t)
+	fixtureGrant(t, g)
+	for _, addr := range []string{"1.1.1.1:53", "8.8.8.8:853", "[::ffff:1.1.1.1]:53"} {
+		dst := netip.MustParseAddrPort(addr)
+		if g.Allows("tcp", dst) || g.Allows("udp", dst) {
+			t.Errorf("external DNS allowed: %s", addr)
+		}
+		if c, err := g.DialContext(t.Context(), "tcp", addr); err != ErrGateClosed {
+			if c != nil {
+				c.Close()
+			}
+			t.Errorf("external DNS was not refused by the gate: %s", addr)
+		}
+	}
+	if !g.Allows("tcp", netip.MustParseAddrPort("1.1.1.1:443")) {
+		t.Fatal("regular HTTPS blocked")
+	}
+}
+
 func TestSafetyReportRequiresCompleteCurrentEvidence(t *testing.T) {
 	g := fixtureGate(t)
 	if err := g.BeginCheck(); err != nil {

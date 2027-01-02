@@ -194,8 +194,10 @@ func (e *Egress) wrapConn(conn net.Conn) net.Conn {
 }
 
 func (e *Egress) Allows(network string, dst netip.AddrPort) bool {
-	// UDP and ICMP have no fallback. Guest DNS uses the dedicated DoH path.
-	return network == "tcp" && dst.Addr().Unmap().Is4() && e.public.Allows(network, dst)
+	// Keep guest DNS on the gateway's DoH path even after the gate opens.
+	// Public TCP/53 and DoT would otherwise reach an independent resolver.
+	return network == "tcp" && dst.Port() != 53 && dst.Port() != 853 &&
+		dst.Addr().Unmap().Is4() && e.public.Allows(network, dst)
 }
 
 type bufferedConn struct {
