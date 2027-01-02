@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { clientStorageKey, getClientContext, setClientContext } from "./client-context.mjs";
 import { native } from "./api.js";
-import { projectActionBody, projectCatalogFor, privateNotification, projectStatus, rememberProjectOpen, takeProjectOpen, maskedMailbox } from "./project-tree-state.mjs";
+import { projectActionBody, projectCatalogFor, privateNotification, projectPowerAction, projectStatus, rememberProjectOpen, takeProjectOpen, maskedMailbox } from "./project-tree-state.mjs";
 
 const a = { mode: "local", project_id: "A", connection_id: "a1", instance_id: "vm1", name: "Cage01", project_management: true };
 const b = { ...a, project_id: "B", connection_id: "b1" };
@@ -14,8 +14,42 @@ test("empty project pool is available before setup and stale polls cannot replac
   assert.equal(projectCatalogFor(view, result), result);
   assert.equal(projectCatalogFor(a, result), null);
   assert.equal(projectCatalogFor(a, { ...result, connection_id: "a1", active_project_id: "B" }), null);
-  assert.equal(projectStatus({ known: true, running: false, service_running: true }), "已连接");
+  assert.equal(projectStatus({ known: true, running: false, service_running: true }), "已停止");
   assert.equal(projectStatus({ known: false, running: false }), "连接状态待确认");
+});
+
+test("power controls require known idle state and stopping requires a live controller", () => {
+  const row = { known: true, running: false, service_running: false };
+  assert.equal(projectPowerAction(row), "start");
+  for (const patch of [{ known: false }, { archived: true }, { busy: true }, { job_running: true }, { running: true }])
+    assert.equal(projectPowerAction({ ...row, ...patch }), "");
+  const live = { ...row, running: true, service_running: true, controller_id: "A" };
+  assert.equal(projectPowerAction(live), "stop");
+  assert.equal(projectPowerAction({ ...live, controller_id: "" }), "");
+});
+
+test("power intents expire and never follow another view or survive setup", () => {
+  const storage = new Map();
+  storage.getItem = storage.get;
+  storage.setItem = storage.set;
+  storage.removeItem = storage.delete;
+  for (const target of ["start", "confirm-stop"]) {
+    for (const context of [again, b, { ...a, window_only: true }, { ...a, mode: "remote" }, { ...a, project_management: false }]) {
+      rememberProjectOpen(storage, a, "A", target);
+      assert.equal(takeProjectOpen(storage, context), "");
+      assert.equal(takeProjectOpen(storage, a), "");
+    }
+    storage.set("cage-project-open", JSON.stringify(["A", "a1", target, Date.now() - 121000]));
+    assert.equal(takeProjectOpen(storage, a), "");
+    rememberProjectOpen(storage, a, "A", target);
+    assert.equal(takeProjectOpen(storage, a, true), target);
+    assert.equal(takeProjectOpen(storage, a), "");
+  }
+  rememberProjectOpen(storage, a, "A", "accounts");
+  assert.equal(takeProjectOpen(storage, a, true), "");
+  assert.equal(takeProjectOpen(storage, a), "accounts");
+  rememberProjectOpen(storage, a, "A", "stop");
+  assert.equal(takeProjectOpen(storage, a), "");
 });
 
 test("stop captures the controller, revision and original connection", () => {

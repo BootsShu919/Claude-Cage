@@ -257,7 +257,7 @@ func (d *DesktopGateway) actProject(ctx context.Context, id string, in projectAc
 			defer resume()
 		}
 		st, err := local.Status(ctx)
-		if err != nil || !st.Known || st.Busy {
+		if err != nil || !st.Known || st.Busy || st.JobRunning {
 			return errProjectChanged
 		}
 		if in.Action == "stop" {

@@ -426,7 +426,7 @@ func (d *desktopLocal) releaseIdleStandalone(ctx context.Context, expected Deskt
 	return true, nil
 }
 
-// ReleaseUnused handles a prepared local view that the user never entered.
+// ReleaseUnused handles a cancelled candidate or a departed project view.
 // A previous controller, including an idle one, belongs to its original owner.
 func (d *desktopLocal) ReleaseUnused(ctx context.Context, session *remotehost.Session) error {
 	if session == nil || session.Context == nil {
@@ -448,10 +448,15 @@ func (d *desktopLocal) ReleaseUnused(ctx context.Context, session *remotehost.Se
 	if err != nil {
 		return err
 	}
-	if view.LaunchID != id || !view.Known || view.Busy || view.Running || view.LiveTerminals > 0 {
+	if !view.unusedByLauncher(id) {
 		return nil
 	}
 	return d.Release(ctx, view.DesktopLocalStatus, false)
+}
+
+func (view desktopLocalReply) unusedByLauncher(id string) bool {
+	return id != "" && view.LaunchID == id && view.Known && view.ServiceRunning && view.ControllerID != "" &&
+		!view.Busy && !view.JobRunning && !view.Running && view.LiveTerminals == 0
 }
 
 // The process started for a cancelled handshake may publish its record after
@@ -465,7 +470,7 @@ func (d *desktopLocal) releaseFailedLaunch(id string) {
 			view, err := localControl(c, ctx, "status", desktopLocalRequest{})
 			c.Close()
 			if err == nil {
-				if view.LaunchID == id && view.Known && !view.Busy && !view.Running && view.LiveTerminals == 0 {
+				if view.unusedByLauncher(id) {
 					_ = d.Release(ctx, view.DesktopLocalStatus, false)
 				}
 				return

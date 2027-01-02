@@ -2,7 +2,13 @@ export function projectStatus(row) {
   if (!row?.known) return "连接状态待确认";
   if (row.busy || row.job_running) return "正在处理";
   if (row.running) return "运行中";
-  return row.service_running ? "已连接" : "已停止";
+  return "已停止";
+}
+
+export function projectPowerAction(row) {
+  if (!row?.known || typeof row.running !== "boolean" || row.archived || row.busy || row.job_running) return "";
+  if (row.running) return row.service_running && row.controller_id ? "stop" : "";
+  return "start";
 }
 
 export function projectCatalogFor(context, result) {
@@ -19,7 +25,7 @@ export function projectActionBody(row, action, context, name) {
   const body = { action, revision: row.revision, connection_id: row.generation };
   if (action === "rename") body.name = name.trim();
   if (action === "stop") {
-    if (!row.known || !row.service_running || row.busy || !row.controller_id) throw new Error("连接状态待确认");
+    if (!row.known || !row.service_running || row.busy || row.job_running || !row.controller_id) throw new Error("连接状态待确认");
     body.controller_id = row.controller_id;
   }
   return body;
@@ -28,17 +34,29 @@ export function projectActionBody(row, action, context, name) {
 // Only the destination and a one-shot action cross the reload. No URL,
 // terminal ID, email, file handle or browser identity is carried forward.
 const intentKey = "cage-project-open";
+const targets = ["browser", "accounts", "start", "confirm-stop"];
 export function rememberProjectOpen(storage, next, project, target) {
   storage.removeItem(intentKey);
-  if (!project || project !== next.project_id || !next.connection_id || !["browser", "accounts"].includes(target)) return;
-  storage.setItem(intentKey, JSON.stringify([project, next.connection_id, target]));
+  if (!project || project !== next.project_id || !next.connection_id || !targets.includes(target)) return;
+  storage.setItem(intentKey, JSON.stringify([project, next.connection_id, target, Date.now()]));
 }
-export function takeProjectOpen(storage, context) {
+export function takeProjectOpen(storage, context, powerOnly = false) {
   const saved = storage.getItem(intentKey);
+  if (!saved) return "";
+  let value;
+  try { value = JSON.parse(saved); } catch { /* discard invalid intent */ }
+  if (!Array.isArray(value)) { storage.removeItem(intentKey); return ""; }
+  const [id, generation, action, at] = value;
+  if (powerOnly && action !== "start" && action !== "confirm-stop") return "";
   storage.removeItem(intentKey);
-  if (!saved || !context.project_id) return "";
-  const [id, generation, action] = JSON.parse(saved);
-  return id === context.project_id && generation === context.connection_id && ["browser", "accounts"].includes(action) ? action : "";
+  if (!context.project_id) return "";
+  if (id !== context.project_id || !generation || generation !== context.connection_id || !targets.includes(action)) return "";
+  if (action === "start" || action === "confirm-stop") {
+    const age = Date.now() - at;
+    if (context.mode !== "local" || !context.project_management || context.window_only ||
+        !Number.isSafeInteger(at) || age < 0 || age > 120000) return "";
+  }
+  return action;
 }
 
 export function privateNotification(event, context) {

@@ -22,6 +22,7 @@ type gatewayLocalFixture struct {
 	status                           DesktopLocalStatus
 	release                          func(DesktopLocalStatus, bool) error
 	owned                            bool
+	unusedChecks                     atomic.Int32
 }
 
 func gatewayFixture(t *testing.T) (*Server, *gatewayLocalFixture) {
@@ -68,6 +69,11 @@ func (f *gatewayLocalFixture) Release(_ context.Context, expected DesktopLocalSt
 		return errors.New("unexpected release")
 	}
 	return f.release(expected, stop)
+}
+
+func (f *gatewayLocalFixture) ReleaseUnused(context.Context, *remotehost.Session) error {
+	f.unusedChecks.Add(1)
+	return nil
 }
 
 func (f *gatewayLocalFixture) ReleaseOwnedIdle(context.Context, DesktopLocalStatus) (bool, error) {

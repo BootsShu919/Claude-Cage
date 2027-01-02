@@ -317,7 +317,7 @@ func (d *DesktopGateway) discard(t *DesktopTarget) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		if err := owner.ReleaseUnused(ctx, t.Session); err != nil {
-			diagnostics.Log("warn", "controller", "取消本机候选后未能确认空闲服务已释放")
+			diagnostics.Log("warn", "controller", "未能确认空闲控制服务已释放")
 		}
 	}
 }
@@ -468,7 +468,13 @@ func (d *DesktopGateway) Commit(ctx context.Context, in SwitchRequest) error {
 	d.folder = projectFolder{}
 	d.Generation, d.Active, d.Pending = t.Id, t, nil
 	d.Mu.Unlock()
-	old.Close()
+	// Only after publication may we return an idle project controller.
+	// ReleaseUnused checks the original launch nonce and never requests a VM stop.
+	if old != nil && old.ProjectID != "" && old.ProjectID != t.ProjectID {
+		d.discard(old)
+	} else {
+		old.Close()
+	}
 	return nil
 }
 
@@ -514,11 +520,7 @@ func (d *DesktopGateway) clearSelection() {
 	d.folder = projectFolder{}
 	d.Active, d.Pending, d.Generation = nil, nil, RandomToken()
 	d.Mu.Unlock()
-	if old != nil && old.ProjectID != "" {
-		old.Close()
-	} else {
-		d.discard(old)
-	}
+	d.discard(old)
 	d.discard(pending)
 }
 

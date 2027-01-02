@@ -305,7 +305,13 @@ func TestProjectGatewayBackgroundJob(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if f.unusedChecks.Load() != 0 {
+		t.Fatal("attempted to release A before a successful switch")
+	}
 	commit(prepare(b))
+	if f.unusedChecks.Load() != 1 {
+		t.Fatal("departed project did not check for an idle controller")
+	}
 	current := d.Context().ConnectionID
 	if route(old, true) != "" || route(current, true) != b || f.suspended.Load() != 2 {
 		t.Fatal("A to B routing")
@@ -347,6 +353,11 @@ func TestProjectGatewayBackgroundJob(t *testing.T) {
 		t.Fatal("busy or locked project stopped")
 	}
 	bg.status.Locked = false
+	bg.status.JobRunning = true
+	if action(b) != 409 || !bg.status.ServiceRunning {
+		t.Fatal("stopped B with an active job")
+	}
+	bg.status.JobRunning = false
 	if action(b) != 200 || d.Context().ProjectID != a || bg.status.ServiceRunning {
 		t.Fatal("independent stop failed")
 	}

@@ -212,6 +212,31 @@ func TestDesktopLocalAuthenticatedViewAndIdleExit(t *testing.T) {
 	}
 }
 
+func TestDesktopLocalUnusedByLauncher(t *testing.T) {
+	idle := desktopLocalReply{LaunchID: "mine", DesktopLocalStatus: DesktopLocalStatus{
+		Known: true, ServiceRunning: true, ControllerID: "observed",
+	}}
+	if !idle.unusedByLauncher("mine") || idle.unusedByLauncher("other") {
+		t.Fatal("launcher ownership")
+	}
+	for _, change := range []func(*desktopLocalReply){
+		func(v *desktopLocalReply) { v.Known = false },
+		func(v *desktopLocalReply) { v.ServiceRunning = false },
+		func(v *desktopLocalReply) { v.ControllerID = "" },
+		func(v *desktopLocalReply) { v.Busy = true },
+		func(v *desktopLocalReply) { v.JobRunning = true },
+		func(v *desktopLocalReply) { v.Running = true },
+		func(v *desktopLocalReply) { v.LiveTerminals = 1 },
+		func(v *desktopLocalReply) { v.LaunchID = "" },
+	} {
+		view := idle
+		change(&view)
+		if view.unusedByLauncher(view.LaunchID) {
+			t.Fatalf("unexpected release: %+v", view)
+		}
+	}
+}
+
 func TestDesktopLocalReleaseIdleStandaloneRestartsOnlyNonDesktopIdleController(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {

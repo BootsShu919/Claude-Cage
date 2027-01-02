@@ -299,6 +299,22 @@ func TestProjectGatewayExecutable(t *testing.T) {
 	cold = time.Now()
 	other := selectProject(b, false)
 	startB := time.Since(cold)
+	if row := list().Projects[0]; !row.Known || row.Running || row.ServiceRunning {
+		t.Fatal("switch left the gateway's own idle A running")
+	}
+	// Start A independently. Reconnecting, cancelling a candidate and
+	// switching away must all preserve a controller owned by another launcher.
+	profileA, err := pool.Resolve(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launchCtx, cancelLaunch := context.WithTimeout(ctx, 15*time.Second)
+	independent, started, err := workloadLauncher.StartControllerExecutable(launchCtx, filepath.Join(profileA, "config.json"), exe, "CAGE_DESKTOP_START_ID="+randomToken())
+	cancelLaunch()
+	if err != nil || !started {
+		t.Fatal("independent A", started, err)
+	}
+	independent.Close()
 	createAccount("Test-B")
 	call("project-account", map[string]string{"action": "register", "email": "TEST-A@example.org"}, nil, 409)
 	call("project-account", map[string]string{"action": "register", "email": "test-b@example.org"}, &second, 200)
@@ -323,6 +339,8 @@ func TestProjectGatewayExecutable(t *testing.T) {
 	for _, path := range []string{"account", "terminals", "project-account", "desktop-instances"} {
 		call(path, nil, nil, 409)
 	}
+	call("start", map[string]string{}, nil, 409)
+	call("stop", map[string]string{}, nil, 409)
 	call("project-account", map[string]string{
 		"action": "correct", "previous_email": second.Expected, "email": "late@example.org",
 		"account_id": second.Account, "browser_id": second.Browser,

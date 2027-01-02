@@ -80,7 +80,7 @@ import {
 } from "./account-desktop-state.mjs";
 import { ClaudeDesktop } from "./claude-desktop";
 import { ProjectIndicator } from "./project-tree";
-import { privateNotification, takeProjectOpen } from "./project-tree-state.mjs";
+import { privateNotification, projectCatalogFor, projectPowerAction, takeProjectOpen } from "./project-tree-state.mjs";
 import { useSSHNavigation } from "./remote-hosts";
 import { ProjectAccount } from "./project-account";
 import { ClaudeAccountsPanel, useClaudeAccounts } from "./claude-accounts";
@@ -893,20 +893,51 @@ function App() {
     if (browsers.length === 1) return accountDesktops.selectBrowser(browsers[0]);
     setManagementPage("claude-accounts");
   };
+  const checkingPower = useRef(null);
+  useEffect(() => () => { checkingPower.current = null; }, [clientConnectionId, switching]);
   useEffect(() => {
     if (!managed || !status || !settings || switching) return;
-    const enter = async target => {
+    const enter = async () => {
+      const target = takeProjectOpen(sessionStorage, currentClient);
       if (!target) return;
       if (target === "browser" && status.ready) return openBrowser();
-      setManagementPage("claude-accounts");
+      if (target === "accounts" || (target === "browser" && running)) return setManagementPage("claude-accounts");
+      if (!running) { setManagementPage(""); setDesktopOpen(false); setHome(true); }
+      if (target === "browser" || checkingPower.current || starting.current) return;
+
+      // Re-read after the account gate. A list snapshot is never authority
+      // to start a guest or to confirm the workload that will be stopped.
+      const request = {};
+      checkingPower.current = request;
+      try {
+        const catalog = projectCatalogFor(currentClient, await api("/client/project-envs"));
+        assertConnection(clientConnectionId);
+        if (checkingPower.current !== request) return;
+        const row = catalog?.projects.find(item => item.id === currentClient.project_id);
+        const stop = target === "confirm-stop";
+        if (busy || connectionError || !row?.service_running || !row.controller_id || row.locked ||
+            running !== stop || projectPowerAction(row) !== (stop ? "stop" : "start")) {
+          return notify(tr("连接状态待确认"));
+        }
+        if (stop) return navigation.pool.stop({ ...row, generation: catalog.connection_id, revision: catalog.revision });
+        if (storageRecovery || status.storage_missing || status.abandoned_environment || setupProgress || setupProxy) return;
+        const init = await api("/environment/initialization");
+        assertConnection(clientConnectionId);
+        if (checkingPower.current !== request) return;
+        if (!init.prepared || init.required) return notify(tr("继续准备 Cage"));
+        await startEnvironment();
+      } finally {
+        if (checkingPower.current === request) checkingPower.current = null;
+      }
     };
-    const show = event => {
-      if (event.detail?.generation === clientConnectionId) void enter(event.detail.targetPage);
-    };
+    const show = () => void enter().catch(error => {
+      if (getClientContext().connection_id === clientConnectionId) notify(error.message);
+    });
     window.addEventListener("cage-project-open", show);
-    try { void enter(takeProjectOpen(sessionStorage, currentClient)); } catch { /* optional intent */ }
+    show();
     return () => window.removeEventListener("cage-project-open", show);
-  }, [managed, clientConnectionId, !!status, !!settings, status?.ready, switching, accountDesktops.catalog]);
+  }, [managed, clientConnectionId, !!status, !!settings, status?.ready, switching, accountDesktops.catalog,
+    busy, running, connectionError, storageRecovery, status?.storage_missing, status?.abandoned_environment, setupProgress, setupProxy]);
   const newTerminal = (path, origin) => {
     if (!path) { addProject(); return; }
     setTerminalChoice((previous) =>

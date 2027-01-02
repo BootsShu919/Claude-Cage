@@ -40,7 +40,7 @@ import { ProjectAppearanceDialog, ProjectIcon } from "./project-appearance";
 import { WorkspaceTabs } from "./workspace-tabs";
 import { detachedHostTerminals, SESSION_PREVIEW_LIMIT, endedTerminalTargets, previewSessionRows, projectSessionRows, runningTerminalTargets, sessionKey, groupProjectSessions } from "./session-order.mjs";
 import { AccountMenu } from "./account";
-import { ProjectRows } from "./project-tree";
+import { ProjectPower, ProjectRows } from "./project-tree";
 import { useSSHNavigation } from "./remote-hosts";
 import { useTranslation } from "./interface-language.mjs";
 
@@ -290,7 +290,7 @@ export function WorkspaceSidebar({
   const [collapsed, setCollapsed] = useState({});
   const [browsersOpen, setBrowsersOpen] = useState(false);
   const browsers = accountBrowsers(accountDesktops?.catalog);
-  const openProjectBrowser = () => ready && browsers.length === 1 ? accountDesktops.selectBrowser(browsers[0]) : onClaudeAccounts();
+  const openProjectBrowser = () => !running ? onHome() : ready && browsers.length === 1 ? accountDesktops.selectBrowser(browsers[0]) : onClaudeAccounts();
   const browserChild = managed && <button className="pool-browser" disabled={busy || !!accountDesktops?.pending}
     aria-current={desktopOpen || undefined} onClick={openProjectBrowser}>
     <Globe2 size={15}/>{tr("浏览器")}{browsers[0]?.running && <small>{tr("运行中")}</small>}
@@ -624,7 +624,9 @@ export function WorkspaceSidebar({
                   {managed && running && <small className="pool-activity">{tr("运行中")}</small>}
                   {pinned && <Pin size={11} className="project-pin" aria-label={tr("已置顶")} />}
                 </button>
-                <button
+                {managed && !running && pool?.active && !pool.active.running
+                  ? <ProjectPower model={pool} row={pool.active} disabled={busy}/>
+                  : <button
                   className="icon-button"
                   aria-label={tr("在 {0} 新建终端", (project))}
                   title={tr("新建终端")}
@@ -637,7 +639,7 @@ export function WorkspaceSidebar({
                   }}
                 >
                   <SquareTerminal size={15} />
-                </button>
+                </button>}
                 <button
                   type="button"
                   className="icon-button project-more-button"
@@ -736,7 +738,9 @@ export function WorkspaceSidebar({
           </section>
         )}
         {!projects.length && (managed ? <section className="sidebar-project">
-          <div className="project-heading current-project"><Folder size={15}/><strong>{pool?.name}</strong></div>
+          <div className="project-heading current-project"><Folder size={15}/><strong>{pool?.name}</strong>
+            {!running && !pool?.active?.running && <ProjectPower model={pool} row={pool?.active} disabled={busy}/>}
+          </div>
           {browserChild}
         </section> : <p className="sidebar-empty">{tr("打开本地文件夹开始工作")}</p>)}
         {pool && !managed && <div className="sidebar-section-heading"><span>{tr("Cage 隔离环境")}</span>

@@ -55,6 +55,7 @@ try {
           refuse = false;
           return route.fulfill({ status: 409, contentType: "text/plain; charset=utf-8", body: "切换失败" });
         }
+        if (candidate.locked) state.account.unlocked = false;
         Object.assign(view, { mode: "local", name: candidate.name, project_id: candidate.id,
           instance_id: candidate.id === rows[0].id ? "one" : candidate.id, connection_id: "next-" + (++generation),
           connection: { state: "connected" } });
@@ -190,6 +191,56 @@ try {
   assert.equal(await page.locator(".project-account, .sidebar-project").count(), 0);
   assert.ok(!(await page.locator("body").innerText()).includes(mail));
   assert.ok(!state.requests.slice(beforeLock).some(req => ["/terminals", "/cli/sessions"].includes(req.path)));
+  // Only an explicit start, once unlocked, may launch the selected guest.
+  assert.equal(state.requests.filter(r => r.path === "/start").length, 0);
+  state.initialization = { required: false, prepared: true };
+  state.status.ready = state.status.vm_running = false;
+  state.terminals = [];
+  Object.assign(rows[0], { running: true, locked: true, service_running: true, controller_id: "A2" });
+  const unlock = async () => {
+    await page.getByRole("region", { name: "解锁 Cage", exact: true }).locator('input[type="password"]').fill(state.accountPassword);
+    await button("解锁 Cage").click();
+  };
+  await button("启动环境 Cage02").first().click();
+  await page.getByRole("region", { name: "解锁 Cage", exact: true }).waitFor();
+  assert.equal(view.project_id, rows[1].id);
+  assert.equal(state.requests.filter(r => r.path === "/start").length, 0);
+  Object.assign(rows[1], { service_running: true, controller_id: "B" });
+  const started = page.waitForRequest(r => r.url().endsWith("/api/start"));
+  await unlock();
+  assert.equal((await started).headers()["x-cage-connection"], view.connection_id);
+  await page.locator(".status-bar").waitFor();
+  rows[1].running = true;
+  await page.reload();
+  await page.locator(".pool-entry").getByRole("button", { name: "停止 Cage01" }).click();
+  // A locked target must be selected and freshly confirmed, never stopped on unlock.
+  await page.getByRole("region", { name: "解锁 Cage", exact: true }).waitFor();
+  Object.assign(rows[0], { locked: false, live_terminals: 2, controller_id: "A3" });
+  await unlock();
+  await page.getByRole("dialog").getByText("2 个活动终端", { exact: false }).waitFor();
+  assert.equal(view.project_id, rows[0].id);
+  assert.equal(stopRequest.controller_id, "controller-A");
+  await page.getByRole("dialog").getByRole("button", {name:"取消"}).click();
+  assert.equal(state.requests.filter(r => r.path === "/start").length, 1);
+  assert.equal(rows[1].running, true);
+
+  // An already selected project must respect refusal without retrying or evicting B.
+  Object.assign(rows[0], { running: false, live_terminals: 0 });
+  state.status.vm_running = state.status.ready = false;
+  let refusals = 0;
+  await page.route("**/api/start", route => {
+    refusals++;
+    return route.fulfill({ status: 409, contentType: "text/plain; charset=utf-8", body: "Windows 系统提交余量不足 3 GiB" });
+  });
+  await page.reload();
+  await button("启动环境 Cage01").first().click();
+  await page.getByText(/Windows 系统提交余量不足/).first().waitFor();
+  await page.reload();
+  await button("启动环境 Cage01").first().waitFor();
+  assert.equal(refusals, 1);
+  assert.equal(stopRequest.controller_id, "controller-A");
+  assert.equal(rows[1].running, true);
+  state.account.unlocked = false;
   // A trusted Windows desktop with no catalog still needs an entry point
   // without requiring the shared account to be unlocked or installed.
   rows.length = 0;
@@ -201,7 +252,7 @@ try {
   assert.equal(await page.locator(".sidebar-project").count(), 0);
   await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
   assert.deepEqual(errors, []);
-  console.log("P5 project tree, browser, rollback, A-B-A, stop, first run, empty pool, picker, enrollment and view handoff passed");
+  console.log("Project tree, browser, rollback, A-B-A, stop, first run, empty pool, enrollment, unlock, one-shot start and fresh stop confirmation passed");
 } catch (e) {
   if (fixture) console.error(fixture.errors, (await fixture.page.locator("body").innerText()).slice(0,700));
   throw e;

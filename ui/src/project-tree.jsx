@@ -1,18 +1,28 @@
 import React, { useEffect, useState } from "react";
-import { Archive, ArrowRight, ChevronDown, ChevronRight, Folder, FolderOpen, Globe2, LockKeyhole, MoreHorizontal, Plus, Power, RotateCcw } from "lucide-react";
+import { Archive, ArrowRight, ChevronDown, ChevronRight, Folder, FolderOpen, Globe2, LockKeyhole, MoreHorizontal, Play, Plus, Power, RotateCcw } from "lucide-react";
 import { api, native } from "./api";
 import { Modal } from "./modal";
 import { useTranslation } from "./interface-language.mjs";
 import { assertConnection, getClientContext } from "./client-context.mjs";
-import { maskedMailbox, projectActionBody, projectStatus } from "./project-tree-state.mjs";
+import { maskedMailbox, projectActionBody, projectPowerAction, projectStatus } from "./project-tree-state.mjs";
 import "./project-tree.css";
+
+export function ProjectPower({ model, row, disabled }) {
+  const tr = useTranslation();
+  if (!row || model.windowOnly || !row.known) return null;
+  const label = row.running ? tr("停止 {0}", row.name) : tr("启动环境") + " " + row.name;
+  return <button className="icon-button" disabled={disabled || model.busy || !projectPowerAction(row)}
+    aria-label={label} title={label} onClick={() => row.running ? model.stop(row) : model.select(row, "start")}>
+    {row.running ? <Power size={14}/> : <Play size={14}/>}
+  </button>;
+}
 
 export function ProjectRows({ model, compact = false }) {
   const tr = useTranslation();
   const [expanded, setExpanded] = useState("");
   const [archive, setArchive] = useState(false);
   if (!model) return null;
-  const { rows, current, busy, select, manage, stop, canCreate, windowOnly } = model;
+  const { rows, current, busy, select, manage, canCreate, windowOnly } = model;
   const archived = rows.filter(row => row.archived);
   return <section className="pool-tree" aria-label={tr("Cage 隔离环境")}>
     {!compact && <div className="ssh-list-heading"><span>{tr("Cage 隔离环境")}</span>
@@ -32,8 +42,7 @@ export function ProjectRows({ model, compact = false }) {
             {row.locked && <LockKeyhole size={12} aria-label={tr("Cage 已锁定，请先登录")}/>}
             <small data-live={row.running || undefined}>{tr(projectStatus(row))}</small>
           </button>
-          {!compact && row.controller_id && <button className="icon-button" disabled={busy || row.busy}
-            aria-label={tr("停止 {0}", row.name)} title={tr("停止 {0}", row.name)} onClick={() => stop(row)}><Power size={14}/></button>}
+          <ProjectPower model={model} row={row}/>
           {!windowOnly && <button className="icon-button" disabled={busy} aria-label={tr("{0} 的操作", row.name)}
             onClick={() => manage(row)}><MoreHorizontal size={15}/></button>}
         </div>

@@ -4,6 +4,7 @@ import { useWorkbenchReady } from "./use-workbench-ready";
 import { api, native } from "./api";
 import { ProjectBudget } from "./project-tree";
 import { getClientContext, isRemoteClient } from "./client-context.mjs";
+import { takeProjectOpen } from "./project-tree-state.mjs";
 import { useAccount } from "./account";
 import { GuestSystemPicker, validGuestChoice } from "./guest-system-picker";
 import { InitializationStorage } from "./initialization-storage";
@@ -109,6 +110,10 @@ function SetupGate({ children }) {
         await setupApi("/environment/initialization", { action: "begin" });
         // An Agent may have started while begin was in flight.
         next = await setupApi("/environment/initialization");
+      }
+      if (live && next.required && getClientContext().project_id) {
+        // Never carry a start request through installation. Keep enrollment navigation.
+        try { takeProjectOpen(sessionStorage, getClientContext(), true); } catch { /* optional navigation */ }
       }
       if (live) setState(next);
     })().catch(error => { if (live) setError(error.message); });

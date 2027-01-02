@@ -672,7 +672,11 @@ function Environment({ context, refresh, changing, children }) {
   const selectProject = (row, targetPage = "") => {
     if (row.id === context.project_id && ready) {
       closeSidebar();
-      if (targetPage) window.dispatchEvent(new CustomEvent("cage-project-open", { detail: { generation: row.generation, targetPage } }));
+      if (row.generation !== context.connection_id) return;
+      // Selecting only the name also cancels an earlier request awaiting unlock.
+      try { rememberProjectOpen(sessionStorage, context, row.id, targetPage); }
+      catch { return setError(tr("未能保存界面偏好，请检查本地存储空间。")); }
+      if (targetPage) window.dispatchEvent(new Event("cage-project-open"));
       return;
     }
     openSidebar();
@@ -688,7 +692,11 @@ function Environment({ context, refresh, changing, children }) {
       if (!catalog || context.window_only) return openSidebar();
       setEditing(row || { revision: catalog.revision, generation: catalog.connection_id, budget: catalog.budget });
     },
-    stop: row => { setEditing(null); setError(""); setLocalLocked(false); setStop(row); },
+    stop: row => {
+      setEditing(null); setError(""); setLocalLocked(false);
+      if (row.locked && row.running) return selectProject(row, "confirm-stop");
+      setStop(row);
+    },
   } : null;
   const access = {
     pool: remote ? null : pool, switching,
