@@ -59,25 +59,26 @@ func loopbackProxy(t *testing.T, p Pool, id, ip string) (*testExit, net.Listener
 	return x, l, tunnel
 }
 
+func pingProject(t *testing.T, c net.Conn, id string) {
+	t.Helper()
+	must(t, c.SetDeadline(time.Now().Add(3*time.Second)))
+	_, err := c.Write([]byte{1})
+	must(t, err)
+	buf := make([]byte, len(id))
+	_, err = io.ReadFull(c, buf)
+	must(t, err)
+	if string(buf) != id {
+		t.Fatal("wrong project peer")
+	}
+}
+
 func TestProjectExitProxyLoss(t *testing.T) {
 	p, da, db := fixture(t)
 	a, b := create(t, p, request(da, 1)), create(t, p, request(db, 2))
 	x, l, ca := loopbackProxy(t, p, a.ID, "8.8.8.8")
 	y, _, cb := loopbackProxy(t, p, b.ID, "1.1.1.1")
-	ping := func(c net.Conn, id string) {
-		t.Helper()
-		must(t, c.SetDeadline(time.Now().Add(3*time.Second)))
-		_, err := c.Write([]byte{1})
-		must(t, err)
-		buf := make([]byte, len(id))
-		_, err = io.ReadFull(c, buf)
-		must(t, err)
-		if string(buf) != id {
-			t.Fatal("wrong project peer")
-		}
-	}
-	ping(ca, a.ID)
-	ping(cb, b.ID)
+	pingProject(t, ca, a.ID)
+	pingProject(t, cb, b.ID)
 	// Kill only the listener. The first failed dial must also tear down the
 	// existing tunnel even though the peer on that connection still answers.
 	must(t, l.Close())
@@ -92,5 +93,44 @@ func TestProjectExitProxyLoss(t *testing.T) {
 	denied(t, err)
 	t.Log("proxy refused to existing connection revoked:", time.Since(started))
 	y.check(t, true)
-	ping(cb, b.ID)
+	pingProject(t, cb, b.ID)
+}
+
+func TestProjectProxyRequiresAuthentication(t *testing.T) {
+	p, dir, _ := fixture(t)
+	a := create(t, p, request(dir, 1))
+	x, l, old := loopbackProxy(t, p, a.ID, "8.8.8.8")
+	// The next handshake on this port no longer requires project credentials.
+	// A failed CONNECT alone is too late: the destination must stay private.
+	sent := make(chan int, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			sent <- -1
+			return
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+		var header [2]byte
+		if _, err := io.ReadFull(c, header[:]); err != nil {
+			sent <- -1
+			return
+		}
+		_, _ = io.CopyN(io.Discard, c, int64(header[1]))
+		_, _ = c.Write([]byte{5})
+		_, _ = c.Write([]byte{0})
+		n, _ := c.Read(header[:])
+		sent <- n
+	}()
+	_, err := x.gate.DialContext(t.Context(), "tcp", "8.8.8.8:443")
+	denied(t, err)
+	if n := <-sent; n != 0 {
+		t.Fatalf("unexpected bytes after unauthenticated negotiation: %d", n)
+	}
+	x.check(t, false)
+	if s := x.gate.Status(); s.Reason != cage.ProxyNotReadyReason || s.Connections != 0 {
+		t.Fatal("authentication failure did not revoke the project")
+	}
+	_, err = old.Write([]byte{1})
+	denied(t, err)
 }

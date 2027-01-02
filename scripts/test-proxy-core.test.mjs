@@ -49,7 +49,7 @@ test('a subtest is matched with its own reason', () => {
 });
 
 test('the lifecycle run leaves out the package that embeds the built interface', () => {
-  assert.deepEqual(suitesFor().map(suite => suite.name), ['managedproxy', 'cage', 'workbench']);
+  assert.deepEqual(suitesFor().map(suite => suite.name), ['managedproxy', 'cage', 'projectenv', 'workbench']);
   assert.deepEqual(suitesFor({ lifecycle: true }).map(suite => suite.name), ['managedproxy']);
 });
 

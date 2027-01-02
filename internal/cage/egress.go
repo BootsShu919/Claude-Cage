@@ -50,6 +50,26 @@ type socksHandshaker interface {
 	DialWithConn(context.Context, net.Conn, string, string) (net.Addr, error)
 }
 
+// x/net also offers anonymous access when supplied credentials. Require the
+// SOCKS5 username/password method and a successful RFC 1929 reply before
+// allowing the library to send CONNECT, even for fragmented replies.
+type authenticatedSOCKS struct {
+	net.Conn
+	checked int
+}
+
+func (c *authenticatedSOCKS) Read(b []byte) (int, error) {
+	const expected = "\x05\x02\x01\x00"
+	n, err := c.Conn.Read(b)
+	for _, value := range b[:min(n, len(expected)-c.checked)] {
+		if value != expected[c.checked] {
+			return 0, errSOCKSAuth
+		}
+		c.checked++
+	}
+	return n, err
+}
+
 // dnsPrimaryRetryInterval is how long queries stay on a backup DoH endpoint
 // before one of them tries the primary first again.
 var dnsPrimaryRetryInterval = 5 * time.Minute
@@ -251,8 +271,15 @@ func (e *Egress) DialContext(ctx context.Context, network, addr string) (net.Con
 		if err != nil {
 			return nil, proxyConnectionError(ctx, "连接指定 SOCKS5 代理", err)
 		}
-		if _, err := handshake.DialWithConn(ctx, c, "tcp", addr); err != nil {
+		peer := c
+		if auth != nil {
+			peer = &authenticatedSOCKS{Conn: c}
+		}
+		if _, err := handshake.DialWithConn(ctx, peer, "tcp", addr); err != nil {
 			_ = c.Close()
+			if errors.Is(err, errSOCKSAuth) {
+				return nil, errSOCKSAuth
+			}
 			// x/net/socks wraps its unexported negotiation errors in net.OpError.
 			if op, ok := errors.AsType[*net.OpError](err); ok && ctx.Err() == nil {
 				switch op.Err.Error() {

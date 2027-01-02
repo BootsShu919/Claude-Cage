@@ -23,6 +23,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const suites = [
   { name: "managedproxy", pkg: "./internal/managedproxy", lifecycle: true },
   { name: "cage", pkg: "./internal/cage", run: "^TestProjectProxyDNSIsolation$" },
+  { name: "projectenv", pkg: "./internal/projectenv", run: "^TestProjectProxyOutageRecovery$" },
   // This package embeds the built interface: run it after the interface is built.
   { name: "workbench", pkg: "./internal/workbench", run: "^TestProxyImport" },
 ];
